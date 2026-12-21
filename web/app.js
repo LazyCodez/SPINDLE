@@ -1,20 +1,139 @@
 (() => {
-const cfg=window.SPINDLE_CONFIG||{},ready=cfg.supabaseUrl&&!cfg.supabaseUrl.includes("YOUR_PROJECT")&&cfg.supabaseAnonKey&&!cfg.supabaseAnonKey.includes("YOUR_SUPABASE");
-const client=ready?window.supabase.createClient(cfg.supabaseUrl,cfg.supabaseAnonKey):null,$=id=>document.getElementById(id);
-let tracks=[],current=-1,mode="login";const audio=$("audio"),fmt=n=>Number.isFinite(n)?Math.floor(n/60)+":"+String(Math.floor(n%60)).padStart(2,"0"):"0:00";
-const escapeHtml=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const cfg=window.SPINDLE_CONFIG||{};
+const ready=cfg.supabaseUrl&&!cfg.supabaseUrl.includes("YOUR_PROJECT")&&cfg.supabaseAnonKey&&!cfg.supabaseAnonKey.includes("YOUR_SUPABASE");
+const client=ready?window.supabase.createClient(cfg.supabaseUrl,cfg.supabaseAnonKey):null;
+const $=id=>document.getElementById(id);
+let tracks=[],playlists=[],playlistTrackIds=new Set(),activePlaylistId=null,current=-1,mode="login";
+const audio=$("audio"),fmt=n=>Number.isFinite(n)?Math.floor(n/60)+":"+String(Math.floor(n%60)).padStart(2,"0"):"0:00";
+const escapeHtml=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function authDialog(m){mode=m;$("authTitle").textContent=m==="signup"?"Create your account":"Log in";$("authSubmit").textContent=m==="signup"?"Create account":"Log in";$("authMessage").textContent="";$("authDialog").showModal()}
-function userChanged(u){$("accountText").textContent=u?.email||"Not signed in";$("loginBtn").classList.toggle("hidden",!!u);$("signupBtn").classList.toggle("hidden",!!u);$("logoutBtn").classList.toggle("hidden",!u)}
-async function refresh(){if(!client)return;const {data:{user}}=await client.auth.getUser();userChanged(user);if(!user){tracks=[];render();return}const {data,error}=await client.from("tracks").select("*").order("created_at",{ascending:false});if(error){console.error(error);return}tracks=data||[];render()}
-function render(){const q=$("search").value.toLowerCase(),list=tracks.filter(t=>(t.title+" "+(t.artist||"")+" "+(t.album||"")).toLowerCase().includes(q));$("tracks").innerHTML=list.length?list.map(t=>{const i=tracks.indexOf(t);return `<div class="track"><div class="track-cover">♫</div><div><strong>${escapeHtml(t.title)}</strong><small>${escapeHtml(t.artist||"Unknown artist")}</small></div><span>${escapeHtml(t.file_type||"Audio")}</span><button data-play="${i}">▶</button></div>`}).join(""):`<div class="empty"><div class="empty-icon">♫</div><h3>${tracks.length?"No matches":"Your library starts here"}</h3><p>${tracks.length?"Try another search.":"Upload audio files you own to see them here."}</p></div>`;document.querySelectorAll("[data-play]").forEach(b=>b.onclick=()=>play(+b.dataset.play))}
-async function play(i){if(!client||!tracks[i])return;current=i;const t=tracks[i],{data,error}=await client.storage.from("music").createSignedUrl(t.storage_path,3600);if(error){alert(error.message);return}audio.src=data.signedUrl;await audio.play();$("nowTitle").textContent=t.title;$("nowArtist").textContent=t.artist||"Unknown artist";$("play").textContent="Ⅱ"}
-async function upload(fs){if(!client){alert("Add your Supabase settings in web/config.js first.");return}const {data:{user}}=await client.auth.getUser();if(!user){authDialog("login");return}for(const f of fs){if(!f.type.startsWith("audio/"))continue;const path=user.id+"/"+crypto.randomUUID()+"-"+f.name.replace(/[^a-zA-Z0-9._-]/g,"_"),{error}=await client.storage.from("music").upload(path,f,{contentType:f.type});if(error){alert(error.message);continue}const title=f.name.replace(/\.[^.]+$/,"");const saved=await client.from("tracks").insert({user_id:user.id,title,artist:"Unknown artist",storage_path:path,file_type:f.type});if(saved.error)alert(saved.error.message)}await refresh()}
-$("loginBtn").onclick=()=>authDialog("login");$("signupBtn").onclick=()=>authDialog("signup");$("logoutBtn").onclick=async()=>{await client?.auth.signOut();await refresh()};
-$("authForm").onsubmit=async e=>{e.preventDefault();if(!client){$("authMessage").textContent="Configure Supabase in web/config.js first.";return}const email=$("email").value,password=$("password").value,r=mode==="signup"?await client.auth.signUp({email,password}):await client.auth.signInWithPassword({email,password});if(r.error){$("authMessage").textContent=r.error.message;return}if(mode==="signup"&&!r.data.session){$("authMessage").textContent="Check your email to confirm your account.";return}$("authDialog").close();await refresh()};
-$("uploadBtn").onclick=$("uploadHero").onclick=()=>$("fileInput").click();$("fileInput").onchange=e=>upload([...e.target.files]);$("search").oninput=render;
+function userChanged(u){$("accountText").textContent=u?.email||"Not signed in";$("loginBtn").classList.toggle("hidden",!!u);$("signupBtn").classList.toggle("hidden",!!u);$("logoutBtn").classList.toggle("hidden",!u);$("newPlaylist").disabled=!u}
+async function refresh(){
+ if(!client)return;
+ const {data:{user},error:authError}=await client.auth.getUser();
+ if(authError){console.error(authError);return}
+ userChanged(user);
+ if(!user){tracks=[];playlists=[];playlistTrackIds.clear();activePlaylistId=null;render();renderPlaylists();return}
+ const [trackResult,playlistResult]=await Promise.all([
+  client.from("tracks").select("*").order("created_at",{ascending:false}),
+  client.from("playlists").select("*").order("created_at",{ascending:false})
+ ]);
+ if(trackResult.error||playlistResult.error){console.error(trackResult.error||playlistResult.error);alert((trackResult.error||playlistResult.error).message);return}
+ tracks=trackResult.data||[];playlists=playlistResult.data||[];
+ if(activePlaylistId&&!playlists.some(p=>p.id===activePlaylistId))activePlaylistId=null;
+ await loadActivePlaylist();renderPlaylists();render();
+}
+async function loadActivePlaylist(){
+ playlistTrackIds.clear();
+ if(!client||!activePlaylistId)return;
+ const {data,error}=await client.from("playlist_tracks").select("track_id").eq("playlist_id",activePlaylistId);
+ if(error){console.error(error);alert(error.message);return}
+ (data||[]).forEach(x=>playlistTrackIds.add(x.track_id));
+}
+function renderPlaylists(){
+ const list=$("playlistList");
+ list.innerHTML=playlists.length?playlists.map(p=>`<button class="playlist-link ${p.id===activePlaylistId?"active":""}" data-playlist="${escapeHtml(p.id)}">♫ <span>${escapeHtml(p.name)}</span></button>`).join(""):'<p class="playlist-empty">No playlists yet</p>';
+ $("allTracks").classList.toggle("active",!activePlaylistId);
+ const active=playlists.find(p=>p.id===activePlaylistId);
+ $("libraryTitle").textContent=active?active.name:"Your library";
+ $("deletePlaylist").classList.toggle("hidden",!active);
+}
+function render(){
+ const q=$("search").value.toLowerCase();
+ const base=activePlaylistId?tracks.filter(t=>playlistTrackIds.has(t.id)):tracks;
+ const list=base.filter(t=>(t.title+" "+(t.artist||"")+" "+(t.album||"")).toLowerCase().includes(q));
+ $("tracks").innerHTML=list.length?list.map(t=>{
+  const i=tracks.indexOf(t),action=activePlaylistId?`<button data-remove="${escapeHtml(t.id)}" class="track-action">Remove</button>`:`<button data-add="${escapeHtml(t.id)}" class="track-action">＋ Playlist</button>`;
+  return `<div class="track"><div class="track-cover">♫</div><div class="track-info"><strong>${escapeHtml(t.title)}</strong><small>${escapeHtml(t.artist||"Unknown artist")}</small></div><span class="track-type">${escapeHtml(t.file_type||"Audio")}</span>${action}<button data-play="${i}" aria-label="Play ${escapeHtml(t.title)}">▶</button></div>`
+ }).join(""):`<div class="empty"><div class="empty-icon">♫</div><h3>${activePlaylistId?"This playlist is empty":tracks.length?"No matches":"Your library starts here"}</h3><p>${activePlaylistId?"Add tracks from Your library using the ＋ Playlist button.":tracks.length?"Try another search.":"Upload audio files you own to see them here."}</p></div>`;
+}
+async function play(i){
+ if(!client||!tracks[i])return;
+ current=i;const t=tracks[i],{data,error}=await client.storage.from("music").createSignedUrl(t.storage_path,3600);
+ if(error){alert(error.message);return}
+ audio.src=data.signedUrl;await audio.play();$("nowTitle").textContent=t.title;$("nowArtist").textContent=t.artist||"Unknown artist";$("play").textContent="Ⅱ";
+}
+async function upload(fs){
+ if(!client){alert("Add your Supabase settings in web/config.js first.");return}
+ const {data:{user}}=await client.auth.getUser();
+ if(!user){authDialog("login");return}
+ for(const f of fs){
+  if(!f.type.startsWith("audio/"))continue;
+  const path=user.id+"/"+crypto.randomUUID()+"-"+f.name.replace(/[^a-zA-Z0-9._-]/g,"_");
+  const {error}=await client.storage.from("music").upload(path,f,{contentType:f.type});
+  if(error){alert(error.message);continue}
+  const title=f.name.replace(/\.[^.]+$/,"");
+  const saved=await client.from("tracks").insert({user_id:user.id,title,artist:"Unknown artist",storage_path:path,file_type:f.type});
+  if(saved.error)alert(saved.error.message);
+ }
+ await refresh();
+}
+async function createPlaylist(){
+ if(!client)return;
+ const {data:{user}}=await client.auth.getUser();
+ if(!user){authDialog("login");return}
+ const name=prompt("Name your playlist:");
+ if(!name||!name.trim())return;
+ const {data,error}=await client.from("playlists").insert({user_id:user.id,name:name.trim()}).select().single();
+ if(error){alert(error.message);return}
+ activePlaylistId=data.id;await refresh();
+}
+async function addToPlaylist(trackId){
+ if(!playlists.length){alert("Create a playlist first.");return}
+ const choices=playlists.map((p,i)=>`${i+1}. ${p.name}`).join("\n");
+ const answer=prompt("Choose a playlist by number:\n"+choices);
+ if(answer===null)return;
+ const index=Number(answer)-1,p=playlists[index];
+ if(!Number.isInteger(index)||!p){alert("That playlist number isn't valid.");return}
+ const {error}=await client.from("playlist_tracks").insert({playlist_id:p.id,track_id:trackId,position:Date.now()%2147483647});
+ if(error){alert(error.message);return}
+ if(activePlaylistId===p.id)await loadActivePlaylist();
+ render();
+}
+async function removeFromPlaylist(trackId){
+ if(!activePlaylistId)return;
+ const {error}=await client.from("playlist_tracks").delete().eq("playlist_id",activePlaylistId).eq("track_id",trackId);
+ if(error){alert(error.message);return}
+ await loadActivePlaylist();render();
+}
+async function deleteActivePlaylist(){
+ const p=playlists.find(x=>x.id===activePlaylistId);if(!p)return;
+ if(!confirm(`Delete playlist "${p.name}"? Your music files will not be deleted.`))return;
+ const {error}=await client.from("playlists").delete().eq("id",p.id);
+ if(error){alert(error.message);return}
+ activePlaylistId=null;await refresh();
+}
+$("loginBtn").onclick=()=>authDialog("login");
+$("signupBtn").onclick=()=>authDialog("signup");
+$("logoutBtn").onclick=async()=>{await client?.auth.signOut();await refresh()};
+$("authForm").onsubmit=async e=>{
+ e.preventDefault();if(!client){$("authMessage").textContent="Configure Supabase in web/config.js first.";return}
+ const email=$("email").value,password=$("password").value;
+ const r=mode==="signup"?await client.auth.signUp({email,password}):await client.auth.signInWithPassword({email,password});
+ if(r.error){$("authMessage").textContent=r.error.message;return}
+ if(mode==="signup"&&!r.data.session){$("authMessage").textContent="Check your email to confirm your account.";return}
+ $("authDialog").close();await refresh();
+};
+$("uploadBtn").onclick=$("uploadHero").onclick=()=>$("fileInput").click();
+$("fileInput").onchange=e=>{upload([...e.target.files]);e.target.value=""};
+$("search").oninput=render;
+$("newPlaylist").onclick=createPlaylist;
+$("deletePlaylist").onclick=deleteActivePlaylist;
+$("allTracks").onclick=async()=>{activePlaylistId=null;playlistTrackIds.clear();renderPlaylists();render()};
+$("playlistList").onclick=async e=>{const b=e.target.closest("[data-playlist]");if(!b)return;activePlaylistId=b.dataset.playlist;await loadActivePlaylist();renderPlaylists();render()};
+$("tracks").onclick=e=>{
+ const playButton=e.target.closest("[data-play]"),addButton=e.target.closest("[data-add]"),removeButton=e.target.closest("[data-remove]");
+ if(playButton)play(Number(playButton.dataset.play));
+ if(addButton)addToPlaylist(addButton.dataset.add);
+ if(removeButton)removeFromPlaylist(removeButton.dataset.remove);
+};
 $("play").onclick=()=>{if(!audio.src&&tracks.length)play(0);else if(audio.paused){audio.play();$("play").textContent="Ⅱ"}else{audio.pause();$("play").textContent="▶"}};
-$("prev").onclick=()=>{if(tracks.length)play(Math.max(0,current-1))};$("next").onclick=()=>{if(tracks.length)play(Math.min(tracks.length-1,current+1))};audio.onended=()=>{if(current<tracks.length-1)play(current+1);else $("play").textContent="▶"};
-audio.ontimeupdate=()=>{$("seek").value=audio.duration?audio.currentTime/audio.duration*1000:0;$("elapsed").textContent=fmt(audio.currentTime);$("duration").textContent=fmt(audio.duration)};$("seek").oninput=e=>{if(audio.duration)audio.currentTime=+e.target.value/1000*audio.duration};$("volume").oninput=e=>audio.volume=+e.target.value;
-$("newPlaylist").onclick=()=>alert("Playlist creation is planned for a later milestone.");
-if(client){client.auth.onAuthStateChange(()=>setTimeout(refresh,0));refresh()}else{userChanged(null);$("tracks").innerHTML='<div class="empty"><h3>Connect your library</h3><p>Add your Supabase project URL and public key in web/config.js.</p></div>'}
+$("prev").onclick=()=>{if(tracks.length)play(Math.max(0,current-1))};
+$("next").onclick=()=>{if(tracks.length)play(Math.min(tracks.length-1,current+1))};
+audio.onended=()=>{if(current<tracks.length-1)play(current+1);else $("play").textContent="▶"};
+audio.ontimeupdate=()=>{$("seek").value=audio.duration?audio.currentTime/audio.duration*1000:0;$("elapsed").textContent=fmt(audio.currentTime);$("duration").textContent=fmt(audio.duration)};
+$("seek").oninput=e=>{if(audio.duration)audio.currentTime=+e.target.value/1000*audio.duration};
+$("volume").oninput=e=>audio.volume=+e.target.value;
+if(client){client.auth.onAuthStateChange(()=>setTimeout(refresh,0));refresh()}
+else{userChanged(null);$("tracks").innerHTML='<div class="empty"><h3>Connect your library</h3><p>Add your Supabase project URL and public key in web/config.js.</p></div>'}
 })();
