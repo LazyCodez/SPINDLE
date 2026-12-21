@@ -138,14 +138,15 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean) {
             channel.untrack()
         } else {
             channel.track(
-                PhonePlaybackPresence(
-                    track_id = track.id,
-                    title = track.title,
-                    artist = track.artist,
-                    album = track.album,
-                    is_playing = playing,
-                    updated_at = java.time.Instant.now().toString()
-                )
+                kotlinx.serialization.json.buildJsonObject {
+                    put("device", JsonPrimitive("android"))
+                    put("track_id", JsonPrimitive(track.id))
+                    put("title", JsonPrimitive(track.title))
+                    track.artist?.let { put("artist", JsonPrimitive(it)) }
+                    track.album?.let { put("album", JsonPrimitive(it)) }
+                    put("is_playing", JsonPrimitive(playing))
+                    put("updated_at", JsonPrimitive(java.time.Instant.now().toString()))
+                }
             )
         }
     } catch (_: Exception) {
