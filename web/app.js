@@ -14,7 +14,17 @@ async function acoustidCall(action){
 }
 
 async function fingerprintAudio(file){
- if(!chromaprintPromise)chromaprintPromise=(async()=>{const failures=[];for(const url of ["https://esm.unpkg.com/rusty-chromaprint-wasm@0.1.5","https://cdn.jsdelivr.net/npm/rusty-chromaprint-wasm@0.1.5/+esm","https://esm.sh/rusty-chromaprint-wasm@0.1.5?bundle"]){try{const mod=await import(url);if(typeof mod.default==="function")await mod.default();if(typeof mod.fingerprintFromSamples!=="function")throw new Error("Module loaded but fingerprintFromSamples is missing.");console.info("SPINDLE: Chromaprint loaded from",url);return mod;}catch(error){const message=error?.message||String(error);failures.push(url+": "+message);console.warn("SPINDLE: Chromaprint CDN failed:",url,error);}}throw new Error("Audio fingerprint engine could not load. Attempts: "+failures.join(" | "));})();
+ if(!chromaprintPromise)chromaprintPromise=(async()=>{
+  const url="./vendor/chromaprint/rusty_chromaprint_wasm.js";
+  const mod=await import(url);
+  if(typeof mod.default==="function")await mod.default();
+  if(typeof mod.fingerprintFromSamples!=="function")throw new Error("The local Chromaprint module loaded but fingerprintFromSamples is missing.");
+  console.info("SPINDLE: Chromaprint loaded from the local GitHub Pages bundle.");
+  return mod;
+ })().catch(error=>{
+  chromaprintPromise=null;
+  throw new Error("Could not load SPINDLE's locally hosted audio fingerprint engine: "+(error?.message||String(error)));
+ });
  const chromaprint=await chromaprintPromise;
  const context=new AudioContext();
  let audioBuffer;
