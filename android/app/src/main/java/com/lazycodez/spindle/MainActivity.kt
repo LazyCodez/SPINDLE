@@ -127,7 +127,6 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean) {
             phonePlaybackChannel = supabase.channel("spindle:user:$userId") {
                 isPrivate = true
                 presence {
-                    enabled = true
                     key = "android-$userId"
                 }
             }
