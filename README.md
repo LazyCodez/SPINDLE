@@ -3,12 +3,34 @@
 A private, cross-device music library for your own audio collection.
 
 - `web/`: static web player deployed with GitHub Pages.
-- `android/`: native Kotlin/Jetpack Compose starter.
+- `android/`: native Kotlin/Jetpack Compose Android app.
+- `windows/`: native Windows desktop app built with WPF and .NET 8.
 - `supabase/migrations/`: versioned database migrations.
+
+## Windows desktop app
+
+The Windows app is a native WPF application. It connects directly to the same SPINDLE Supabase project using the public publishable key and the signed-in user's session.
+
+Current Windows features:
+- Email/password sign-in and account creation.
+- Shared cloud music library.
+- Search by track, artist or album.
+- Playlist filtering.
+- Album artwork display when a cover URL is available.
+- Audio playback using signed URLs from the private music bucket.
+- Manual library refresh and sign out.
+
+To build locally on Windows with the .NET 8 SDK:
+
+```powershell
+dotnet publish windows/SPINDLE.Windows.csproj -c Release -r win-x64 --self-contained true -o publish
+```
+
+GitHub Actions also builds the app automatically when files in `windows/` change. Open the **Build SPINDLE Windows app** workflow and download the `spindle-windows-x64` artifact. Extract the ZIP and run `SPINDLE.exe`.
 
 ## Web setup
 
-The web app is configured to use the SPINDLE Supabase project through `web/config.js`. It uses the public publishable key, which is intended for browser use. Never put a Supabase service-role or secret key in client code.
+The web app is configured to use the SPINDLE Supabase project through `web/config.js`. It uses the public publishable key, which is intended for client use. Never put a service-role key or secret key in client code.
 
 1. Enable Email authentication in Supabase.
 2. In GitHub, open Settings → Pages and select GitHub Actions as the build source.
@@ -25,6 +47,7 @@ The web app is configured to use the SPINDLE Supabase project through `web/confi
 - Playlist creation, playlist views, adding tracks and deleting playlists.
 - Per-user access enforced by Supabase Row Level Security.
 
-## Still to build
+## Notes
 
-The Android project is currently a UI starter, not a finished app. Android authentication, cloud sync, background playback and offline downloads still need implementation. Offline downloads are not currently provided by the web app.
+- The Windows and Android apps currently play tracks already uploaded to the shared cloud library. Uploading, metadata recognition and artwork discovery remain in the web player.
+- Offline downloads are not currently provided.
