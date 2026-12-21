@@ -6,6 +6,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -60,7 +63,10 @@ private data class Track(
     val artist: String? = null,
     val album: String? = null,
     val storage_path: String,
-    val file_type: String? = null
+    val file_type: String? = null,
+    val cover_url: String? = null,
+    val musicbrainz_recording_id: String? = null,
+    val musicbrainz_release_id: String? = null
 )
 
 @Serializable
@@ -388,7 +394,7 @@ private fun SpindleApp() {
                                 Modifier.padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.MusicNote, null, tint = Accent, modifier = Modifier.size(28.dp))
+                                AlbumArtwork(track.cover_url, Modifier.size(52.dp))
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -451,14 +457,15 @@ private fun TrackRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                Modifier.size(44.dp).background(Color(0xFF242D39), RoundedCornerShape(10.dp)),
+                Modifier.size(52.dp).background(Color(0xFF242D39), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    if (isPlaying) Icons.Default.Pause else Icons.Default.MusicNote,
-                    contentDescription = null,
-                    tint = Accent
-                )
+                AlbumArtwork(track.cover_url, Modifier.fillMaxSize())
+                if (isPlaying) {
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Pause, contentDescription = "Playing", tint = Color.White)
+                    }
+                }
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -471,6 +478,28 @@ private fun TrackRow(
                 )
             }
             Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Accent)
+        }
+    }
+}
+
+
+@Composable
+private fun AlbumArtwork(url: String?, modifier: Modifier = Modifier) {
+    if (!url.isNullOrBlank()) {
+        AsyncImage(
+            model = url,
+            contentDescription = "Album artwork",
+            modifier = modifier
+                .background(Color(0xFF242D39), RoundedCornerShape(10.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp)),
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        Box(
+            modifier.background(Color(0xFF242D39), RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.MusicNote, contentDescription = "No album artwork", tint = Accent)
         }
     }
 }
