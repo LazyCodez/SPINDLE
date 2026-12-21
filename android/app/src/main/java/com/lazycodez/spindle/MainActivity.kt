@@ -5,6 +5,11 @@ import android.util.Base64
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Bundle
+import android.content.Context
+import java.io.File
+import java.net.URL
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -20,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -107,6 +114,9 @@ private fun SpindleApp() {
     var currentTrack by remember { mutableStateOf<Track?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
+    var savedTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var downloadingTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val mediaPlayer = remember { MediaPlayer() }
 
@@ -138,6 +148,9 @@ private fun SpindleApp() {
     }
 
     LaunchedEffect(Unit) {
+        savedTrackIds = withContext(Dispatchers.IO) {
+            offlineDirectory(context).listFiles()?.mapNotNull { it.nameWithoutExtension }?.toSet() ?: emptySet()
+        }
         try {
             isSignedIn = supabase.auth.currentSessionOrNull() != null
             if (isSignedIn) loadLibrary()
@@ -352,14 +365,46 @@ private fun SpindleApp() {
                             items(visibleTracks, key = { it.id }) { track ->
                                 TrackRow(
                                     track = track,
+                                    isDownloaded = track.id in savedTrackIds,
+                                    isDownloading = track.id in downloadingTrackIds,
+                                    onDownload = {
+                                        if (track.id !in savedTrackIds && track.id !in downloadingTrackIds) {
+                                            downloadingTrackIds = downloadingTrackIds + track.id
+                                            scope.launch {
+                                                try {
+                                                    message = "Saving ${track.title} for offline playback…"
+                                                    val signedUrl = supabase.storage.from("music")
+                                                        .createSignedUrl(track.storage_path, 60.minutes)
+                                                    withContext(Dispatchers.IO) {
+                                                        val target = offlineTrackFile(context, track)
+                                                        target.parentFile?.mkdirs()
+                                                        URL(signedUrl).openStream().use { input ->
+                                                            target.outputStream().use { output -> input.copyTo(output) }
+                                                        }
+                                                    }
+                                                    savedTrackIds = savedTrackIds + track.id
+                                                    message = "Saved ${track.title} for offline playback"
+                                                } catch (e: Exception) {
+                                                    message = e.message ?: "Couldn't save this track. Check your connection and try again."
+                                                } finally {
+                                                    downloadingTrackIds = downloadingTrackIds - track.id
+                                                }
+                                            }
+                                        }
+                                    },
                                     isCurrent = currentTrack?.id == track.id,
                                     isPlaying = isPlaying && currentTrack?.id == track.id,
                                     onClick = {
                                         scope.launch {
                                             try {
                                                 message = "Preparing ${track.title}…"
-                                                val signedUrl = supabase.storage.from("music")
-                                                    .createSignedUrl(track.storage_path, 60.minutes)
+                                                val localFile = offlineTrackFile(context, track)
+                                                val playbackSource = if (localFile.exists() && localFile.length() > 0) {
+                                                    localFile.absolutePath
+                                                } else {
+                                                    supabase.storage.from("music")
+                                                        .createSignedUrl(track.storage_path, 60.minutes)
+                                                }
                                                 mediaPlayer.reset()
                                                 mediaPlayer.setAudioAttributes(
                                                     AudioAttributes.Builder()
@@ -367,7 +412,7 @@ private fun SpindleApp() {
                                                         .setUsage(AudioAttributes.USAGE_MEDIA)
                                                         .build()
                                                 )
-                                                mediaPlayer.setDataSource(signedUrl)
+                                                mediaPlayer.setDataSource(playbackSource)
                                                 mediaPlayer.setOnPreparedListener { player ->
                                                     player.start()
                                                     currentTrack = track
@@ -428,6 +473,14 @@ private fun SpindleApp() {
     }
 }
 
+private fun offlineDirectory(context: Context): File = File(context.filesDir, "offline_music")
+
+private fun offlineTrackFile(context: Context, track: Track): File {
+    val rawExtension = track.storage_path.substringAfterLast('.', "audio").substringBefore('?')
+    val extension = rawExtension.filter { it.isLetterOrDigit() }.take(8).ifBlank { "audio" }
+    return File(offlineDirectory(context), "${track.id}.$extension")
+}
+
 @Composable
 private fun BrandHeader() {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -447,6 +500,9 @@ private fun BrandHeader() {
 @Composable
 private fun TrackRow(
     track: Track,
+    isDownloaded: Boolean,
+    isDownloading: Boolean,
+    onDownload: () -> Unit,
     isCurrent: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit
@@ -480,6 +536,13 @@ private fun TrackRow(
                     fontSize = 12.sp,
                     maxLines = 1
                 )
+            }
+            IconButton(onClick = onDownload, enabled = !isDownloading && !isDownloaded) {
+                when {
+                    isDownloading -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Accent)
+                    isDownloaded -> Icon(Icons.Default.CheckCircle, contentDescription = "Saved offline", tint = Accent)
+                    else -> Icon(Icons.Default.Download, contentDescription = "Save for offline", tint = Muted)
+                }
             }
             Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Accent)
         }
