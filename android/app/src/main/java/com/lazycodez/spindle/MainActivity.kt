@@ -62,6 +62,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import io.github.jan.supabase.storage.Storage
 import io.github.jan.supabase.storage.storage
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlin.time.Duration.Companion.minutes
 
@@ -144,7 +145,10 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean, scope:
 
             channel.presenceChangeFlow().launchIn(scope)
             phonePlaybackStatus = "Playback sync: joining private channel…"
-            channel.subscribe(blockUntilSubscribed = true)
+            // Never leave the UI stuck forever if Realtime does not acknowledge the join.
+            withTimeout(20_000L) {
+                channel.subscribe(blockUntilSubscribed = true)
+            }
             phonePlaybackStatus = "Playback sync: connected"
             android.util.Log.i("SPINDLE", "Playback presence channel subscribed for authenticated user")
         }
@@ -172,7 +176,13 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean, scope:
             android.util.Log.i("SPINDLE", "Playback presence tracked; playing=$playing")
         }
     } catch (e: Exception) {
-        phonePlaybackStatus = "Playback sync error: ${e.message ?: e::class.simpleName}"
+        phonePlaybackChannel = null
+        phonePlaybackUserId = null
+        phonePlaybackStatus = if (e is kotlinx.coroutines.TimeoutCancellationException) {
+            "Playback sync error: Supabase did not confirm the private-channel join within 20 seconds"
+        } else {
+            "Playback sync error: ${e.message ?: e::class.simpleName}"
+        }
         android.util.Log.e("SPINDLE", "Cross-device playback presence failed", e)
     }
 }
