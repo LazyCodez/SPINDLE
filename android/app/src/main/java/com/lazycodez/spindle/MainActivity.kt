@@ -117,10 +117,17 @@ private data class PhonePlaybackPresence(
 
 private var phonePlaybackChannel: RealtimeChannel? = null
 private var phonePlaybackUserId: String? = null
+private var phonePlaybackStatus by mutableStateOf("Playback sync: waiting")
 
 private suspend fun publishPhonePlayback(track: Track?, playing: Boolean, scope: CoroutineScope) {
-    val userId = supabase.auth.currentSessionOrNull()?.user?.id ?: return
+    val userId = supabase.auth.currentSessionOrNull()?.user?.id
+    if (userId == null) {
+        phonePlaybackStatus = "Playback sync: no signed-in session"
+        android.util.Log.e("SPINDLE", "Playback presence skipped: no authenticated session")
+        return
+    }
     try {
+        phonePlaybackStatus = "Playback sync: connecting to Supabase…"
         if (phonePlaybackChannel == null || phonePlaybackUserId != userId) {
             phonePlaybackChannel?.let { old ->
                 try { supabase.realtime.removeChannel(old) } catch (_: Exception) { }
@@ -135,16 +142,20 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean, scope:
             phonePlaybackChannel = channel
             phonePlaybackUserId = userId
 
-            // The supabase-kt 3.5.0 SDK only enables presence when a presence
-            // callback is registered before subscribe(). The listener must be
-            // active before joining, otherwise track() is silently unavailable
-            // to other clients even though the channel itself connects.
             channel.presenceChangeFlow().launchIn(scope)
+            phonePlaybackStatus = "Playback sync: joining private channel…"
             channel.subscribe(blockUntilSubscribed = true)
+            phonePlaybackStatus = "Playback sync: connected"
+            android.util.Log.i("SPINDLE", "Playback presence channel subscribed for authenticated user")
         }
-        val channel = phonePlaybackChannel ?: return
+        val channel = phonePlaybackChannel ?: run {
+            phonePlaybackStatus = "Playback sync: channel unavailable"
+            return
+        }
         if (track == null) {
             channel.untrack()
+            phonePlaybackStatus = "Playback sync: stopped sharing playback"
+            android.util.Log.i("SPINDLE", "Playback presence untracked")
         } else {
             channel.track(
                 kotlinx.serialization.json.buildJsonObject {
@@ -157,8 +168,11 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean, scope:
                     put("updated_at", JsonPrimitive(java.time.Instant.now().toString()))
                 }
             )
+            phonePlaybackStatus = "Playback sync: shared “${track.title}”"
+            android.util.Log.i("SPINDLE", "Playback presence tracked; playing=$playing")
         }
     } catch (e: Exception) {
+        phonePlaybackStatus = "Playback sync error: ${e.message ?: e::class.simpleName}"
         android.util.Log.e("SPINDLE", "Cross-device playback presence failed", e)
     }
 }
@@ -421,6 +435,7 @@ private fun SpindleApp() {
                     Spacer(Modifier.height(20.dp))
                     Text("Your library", fontSize = 32.sp, fontWeight = FontWeight.Bold)
                     Text(message, color = Muted, fontSize = 12.sp)
+                    Text(phonePlaybackStatus, color = Accent, fontSize = 11.sp)
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
                         value = search,
