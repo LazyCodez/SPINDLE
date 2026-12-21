@@ -36,7 +36,7 @@ async function compactArtwork(picture){
  }catch(error){console.warn('SPINDLE: embedded artwork could not be decoded',error);return null}
 }
 function normalizeMusicText(value){
- return String(value||'').normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase().replace(/&/g,' and ').replace(/[^a-z0-9]+/g,' ').trim();
+ return String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/&/g,' and ').replace(/[^a-z0-9]+/g,' ').trim();
 }
 async function findOnlineArtwork(track){
  const artist=normalizeMusicText(track.artist),title=normalizeMusicText(track.title),album=normalizeMusicText(track.album);
@@ -213,7 +213,7 @@ async function identifyMissingTracks(){
    if(tagsFound||acoustidMatched||artworkFound)matched++;
    checked++;
   }
-  const details=diagnostics.length?"\\n\\nDetails:\\n"+diagnostics.slice(0,8).join("\\n"):"";
+  const details=diagnostics.length?"\n\nDetails:\n"+diagnostics.slice(0,8).join("\n"):"";
   alert("Identification finished. Matched "+matched+" of "+checked+" tracks."+details);
  }catch(error){
   console.error("SPINDLE identification scan stopped:",error);
