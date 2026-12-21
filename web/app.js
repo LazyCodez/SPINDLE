@@ -158,7 +158,10 @@ async function deleteActivePlaylist(){
  activePlaylistId=null;await refresh();
 }
 $("acoustidBtn").onclick=async()=>{$("acoustidDialog").showModal();$("acoustidInstructions").classList.add("hidden");$("acoustidCode").textContent="";await refreshAcoustidStatus()};
-$("connectAcoustid").onclick=startAcoustidLink;\n$("checkAcoustid").onclick=()=>refreshAcoustidStatus();\n$("disconnectAcoustid").onclick=disconnectAcoustid;\n$("loginBtn").onclick=()=>authDialog("login");
+$("connectAcoustid").onclick=startAcoustidLink;
+$("checkAcoustid").onclick=()=>refreshAcoustidStatus();
+$("disconnectAcoustid").onclick=disconnectAcoustid;
+$("loginBtn").onclick=()=>authDialog("login");
 $("signupBtn").onclick=()=>authDialog("signup");
 $("logoutBtn").onclick=async()=>{await client?.auth.signOut();await refresh()};
 $("authForm").onsubmit=async e=>{
