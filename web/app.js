@@ -33,13 +33,17 @@ async function fingerprintAudio(file){
  if(!result?.compressed)throw new Error("Could not create an audio fingerprint.");
  return {fingerprint:result.compressed,duration:audioBuffer.duration};
 }
-async function identifyTrack(file,track,quiet=false){
+async function identifyTrack(file,track,quiet=false,diagnostics=null){
  try{
+  console.info("SPINDLE: creating fingerprint for",file.name);
   const {fingerprint,duration}=await fingerprintAudio(file);
+  console.info("SPINDLE: fingerprint created; duration:",duration,"fingerprint length:",fingerprint.length);
   const {data,error}=await client.functions.invoke("acoustid-identify",{body:{fingerprint,duration}});
-  if(error)throw new Error(error.message||"Music recognition failed.");
+  if(error)throw new Error(error.message||"Music recognition request failed.");
   if(data?.error)throw new Error(data.error);
   if(!data?.matched){
+   console.info("SPINDLE: AcoustID returned no match for",file.name,data);
+   if(diagnostics)diagnostics.push(file.name+": AcoustID returned no match.");
    if(!quiet)console.info("SPINDLE could not identify:",file.name);
    return false;
   }
@@ -58,8 +62,9 @@ async function identifyTrack(file,track,quiet=false){
   render();
   return true;
  }catch(error){
-  console.warn("SPINDLE identification failed:",file.name,error);
-  if(!quiet)alert("The track was uploaded, but SPINDLE couldn't identify it: "+error.message);
+  console.error("SPINDLE identification failed:",file.name,error);
+  if(diagnostics)diagnostics.push(file.name+": "+(error?.message||String(error)));
+  if(!quiet)alert("The track was uploaded, but SPINDLE couldn't identify it: "+(error?.message||String(error)));
   return false;
  }
 }
@@ -69,16 +74,21 @@ async function identifyMissingTracks(){
  const button=$("identifyMissing");
  button.disabled=true;
  let matched=0,checked=0;
+ const diagnostics=[];
  try{
   for(const track of pending){
    button.textContent="Identifying "+(checked+1)+"/"+pending.length+"…";
    const {data,error}=await client.storage.from("music").download(track.storage_path);
-   if(error){console.warn(error);checked++;continue}
+   if(error){console.error("SPINDLE could not download track:",error);diagnostics.push((track.title||"Track")+": download failed: "+error.message);checked++;continue}
    const file=new File([data],track.title||"audio-file",{type:track.file_type||data.type||"audio/mpeg"});
-   if(await identifyTrack(file,track,true))matched++;
+   if(await identifyTrack(file,track,true,diagnostics))matched++;
    checked++;
   }
-  alert("Identification finished. Matched "+matched+" of "+checked+" tracks.");
+  const details=diagnostics.length?"\\n\\nDetails:\\n"+diagnostics.slice(0,5).join("\\n"):"";
+  alert("Identification finished. Matched "+matched+" of "+checked+" tracks."+details);
+ }catch(error){
+  console.error("SPINDLE identification scan stopped:",error);
+  alert("Identification stopped: "+(error?.message||String(error)));
  }finally{button.disabled=false;button.textContent="✦ Identify missing"}
 }
 function setAcoustidView(state,message){
