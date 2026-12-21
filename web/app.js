@@ -3,7 +3,7 @@ const cfg=window.SPINDLE_CONFIG||{};
 const ready=cfg.supabaseUrl&&!cfg.supabaseUrl.includes("YOUR_PROJECT")&&cfg.supabaseAnonKey&&!cfg.supabaseAnonKey.includes("YOUR_SUPABASE");
 const client=ready?window.supabase.createClient(cfg.supabaseUrl,cfg.supabaseAnonKey):null;
 const $=id=>document.getElementById(id);
-let tracks=[],playlists=[],playlistTrackIds=new Set(),activePlaylistId=null,current=-1,mode="login",acoustidTimer=null;
+let tracks=[],playlists=[],playlistTrackIds=new Set(),activePlaylistId=null,current=-1,mode="login",acoustidTimer=null,chromaprintPromise=null;
 const audio=$("audio"),fmt=n=>Number.isFinite(n)?Math.floor(n/60)+":"+String(Math.floor(n%60)).padStart(2,"0"):"0:00";
 const escapeHtml=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function acoustidCall(action){
@@ -11,6 +11,75 @@ async function acoustidCall(action){
  if(error)throw new Error(error.message||"The AcoustID request failed.");
  if(data?.error)throw new Error(data.error);
  return data||{};
+}
+
+async function fingerprintAudio(file){
+ if(!chromaprintPromise)chromaprintPromise=import("https://esm.sh/rusty-chromaprint-wasm@0.1.5").then(async mod=>{if(mod.default)await mod.default();return mod;});
+ const chromaprint=await chromaprintPromise;
+ const context=new AudioContext();
+ let audioBuffer;
+ try{audioBuffer=await context.decodeAudioData(await file.arrayBuffer())}
+ finally{await context.close()}
+ const channels=Math.min(audioBuffer.numberOfChannels,2);
+ const samples=new Int16Array(audioBuffer.length*channels);
+ const sourceChannels=Array.from({length:channels},(_,i)=>audioBuffer.getChannelData(i));
+ for(let frame=0;frame<audioBuffer.length;frame++){
+  for(let channel=0;channel<channels;channel++){
+   const value=Math.max(-1,Math.min(1,sourceChannels[channel][frame]));
+   samples[frame*channels+channel]=value<0?value*32768:value*32767;
+  }
+ }
+ const result=chromaprint.fingerprintFromSamples(audioBuffer.sampleRate,channels,samples);
+ if(!result?.compressed)throw new Error("Could not create an audio fingerprint.");
+ return {fingerprint:result.compressed,duration:audioBuffer.duration};
+}
+async function identifyTrack(file,track,quiet=false){
+ try{
+  const {fingerprint,duration}=await fingerprintAudio(file);
+  const {data,error}=await client.functions.invoke("acoustid-identify",{body:{fingerprint,duration}});
+  if(error)throw new Error(error.message||"Music recognition failed.");
+  if(data?.error)throw new Error(data.error);
+  if(!data?.matched){
+   if(!quiet)console.info("SPINDLE could not identify:",file.name);
+   return false;
+  }
+  const updates={
+   title:data.title||track.title,
+   artist:data.artist||track.artist,
+   album:data.album||track.album||null,
+   cover_url:data.cover_url||null,
+   musicbrainz_recording_id:data.recording_id||null,
+   musicbrainz_release_id:data.release_id||null,
+   identified_at:new Date().toISOString()
+  };
+  const {error:updateError}=await client.from("tracks").update(updates).eq("id",track.id);
+  if(updateError)throw updateError;
+  Object.assign(track,updates);
+  render();
+  return true;
+ }catch(error){
+  console.warn("SPINDLE identification failed:",file.name,error);
+  if(!quiet)alert("The track was uploaded, but SPINDLE couldn't identify it: "+error.message);
+  return false;
+ }
+}
+async function identifyMissingTracks(){
+ const pending=tracks.filter(t=>!t.cover_url||!t.musicbrainz_recording_id);
+ if(!pending.length){alert("All tracks already have identification data.");return}
+ const button=$("identifyMissing");
+ button.disabled=true;
+ let matched=0,checked=0;
+ try{
+  for(const track of pending){
+   button.textContent="Identifying "+(checked+1)+"/"+pending.length+"…";
+   const {data,error}=await client.storage.from("music").download(track.storage_path);
+   if(error){console.warn(error);checked++;continue}
+   const file=new File([data],track.title||"audio-file",{type:track.file_type||data.type||"audio/mpeg"});
+   if(await identifyTrack(file,track,true))matched++;
+   checked++;
+  }
+  alert("Identification finished. Matched "+matched+" of "+checked+" tracks.");
+ }finally{button.disabled=false;button.textContent="✦ Identify missing"}
 }
 function setAcoustidView(state,message){
  $("acoustidStatus").textContent=message;
@@ -98,7 +167,7 @@ function render(){
  const list=base.filter(t=>(t.title+" "+(t.artist||"")+" "+(t.album||"")).toLowerCase().includes(q));
  $("tracks").innerHTML=list.length?list.map(t=>{
   const i=tracks.indexOf(t),action=activePlaylistId?`<button data-remove="${escapeHtml(t.id)}" class="track-action">Remove</button>`:`<button data-add="${escapeHtml(t.id)}" class="track-action">＋ Playlist</button>`;
-  return `<div class="track"><div class="track-cover">♫</div><div class="track-info"><strong>${escapeHtml(t.title)}</strong><small>${escapeHtml(t.artist||"Unknown artist")}</small></div><span class="track-type">${escapeHtml(t.file_type||"Audio")}</span>${action}<button data-play="${i}" aria-label="Play ${escapeHtml(t.title)}">▶</button></div>`
+  return `<div class="track"><div class="track-cover">${t.cover_url?`<img src="${escapeHtml(t.cover_url)}" alt="">`:"♫"}</div><div class="track-info"><strong>${escapeHtml(t.title)}</strong><small>${escapeHtml(t.artist||"Unknown artist")}${t.album?" · "+escapeHtml(t.album):""}</small></div><span class="track-type">${escapeHtml(t.file_type||"Audio")}</span>${action}<button data-play="${i}" aria-label="Play ${escapeHtml(t.title)}">▶</button></div>`
  }).join(""):`<div class="empty"><div class="empty-icon">♫</div><h3>${activePlaylistId?"This playlist is empty":tracks.length?"No matches":"Your library starts here"}</h3><p>${activePlaylistId?"Add tracks from Your library using the ＋ Playlist button.":tracks.length?"Try another search.":"Upload audio files you own to see them here."}</p></div>`;
 }
 async function play(i){
@@ -117,8 +186,9 @@ async function upload(fs){
   const {error}=await client.storage.from("music").upload(path,f,{contentType:f.type});
   if(error){alert(error.message);continue}
   const title=f.name.replace(/\.[^.]+$/,"");
-  const saved=await client.from("tracks").insert({user_id:user.id,title,artist:"Unknown artist",storage_path:path,file_type:f.type});
-  if(saved.error)alert(saved.error.message);
+  const saved=await client.from("tracks").insert({user_id:user.id,title,artist:"Unknown artist",storage_path:path,file_type:f.type}).select().single();
+  if(saved.error){alert(saved.error.message);continue}
+  await identifyTrack(f,saved.data);
  }
  await refresh();
 }
@@ -173,6 +243,7 @@ $("authForm").onsubmit=async e=>{
  $("authDialog").close();await refresh();
 };
 $("uploadBtn").onclick=$("uploadHero").onclick=()=>$("fileInput").click();
+$("identifyMissing").onclick=identifyMissingTracks;
 $("fileInput").onchange=e=>{upload([...e.target.files]);e.target.value=""};
 $("search").oninput=render;
 $("newPlaylist").onclick=createPlaylist;
