@@ -13,7 +13,7 @@ function readEmbeddedTags(file){
    onSuccess:result=>{
     const tags=result?.tags||{};
     const clean=value=>typeof value==='string'?value.trim():Array.isArray(value)?value.join(', ').trim():'';
-    resolve({title:clean(tags.title),artist:clean(tags.artist),album:clean(tags.album)});
+    resolve({title:clean(tags.title),artist:clean(tags.artist),album:clean(tags.album),picture:tags.picture||null});
    },
    onError:()=>resolve({})
   });
@@ -35,32 +35,70 @@ async function compactArtwork(picture){
   return canvas.toDataURL('image/jpeg',0.78);
  }catch(error){console.warn('SPINDLE: embedded artwork could not be decoded',error);return null}
 }
-async function findOnlineArtwork(track){
- const term=[track.artist,track.title,track.album].filter(Boolean).join(' ');
- if(!term)return null;
- try{
-  const response=await fetch('https://itunes.apple.com/search?'+new URLSearchParams({term,entity:'song',limit:'5'}));
-  if(!response.ok)return null;
-  const data=await response.json();
-  const results=data.results||[];
-  const normalized=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
-  const artist=normalized(track.artist),title=normalized(track.title);
-  const match=results.find(item=>normalized(item.trackName)===title&&(!artist||normalized(item.artistName)===artist))||results.find(item=>normalized(item.trackName)===title)||results[0];
-  return match?.artworkUrl100?.replace(/100x100bb/,'600x600bb')||null;
- }catch(error){console.warn('SPINDLE: online artwork lookup failed',error);return null}
+function normalizeMusicText(value){
+ return String(value||'').normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase().replace(/&/g,' and ').replace(/[^a-z0-9]+/g,' ').trim();
 }
-async function applyArtwork(file,track){
+async function findOnlineArtwork(track){
+ const artist=normalizeMusicText(track.artist),title=normalizeMusicText(track.title),album=normalizeMusicText(track.album);
+ if(!artist&&!title&&!album)return {url:null,diagnostic:"No artist, track title or album metadata was available for the artwork search."};
+ const searches=[];
+ if(artist&&album)searches.push({term:[track.artist,track.album].join(' '),entity:'album',label:'artist + album'});
+ if(artist&&title)searches.push({term:[track.artist,track.title].join(' '),entity:'song',label:'artist + track'});
+ if(album)searches.push({term:track.album,entity:'album',label:'album title'});
+ if(title)searches.push({term:[track.artist,track.title].filter(Boolean).join(' '),entity:'song',label:'track title'});
+ const tried=[];
+ let best=null,bestScore=0,totalResults=0,lastError=null;
+ for(const search of searches){
+  try{
+   const params=new URLSearchParams({term:search.term,media:'music',entity:search.entity,country:'gb',limit:'25'});
+   const response=await fetch('https://itunes.apple.com/search?'+params);
+   if(!response.ok){lastError='Apple catalogue returned HTTP '+response.status+' for '+search.label;tried.push(search.label+': HTTP '+response.status);continue}
+   const data=await response.json(),results=data.results||[];
+   totalResults+=results.length;
+   tried.push(search.label+': '+results.length+' result(s)');
+   for(const item of results){
+    const itemArtist=normalizeMusicText(item.artistName);
+    const itemTitle=normalizeMusicText(item.trackName);
+    const itemAlbum=normalizeMusicText(item.collectionName||item.trackName);
+    let score=0;
+    if(artist&&itemArtist===artist)score+=5;
+    else if(artist&&itemArtist&&(itemArtist.includes(artist)||artist.includes(itemArtist)))score+=2;
+    if(title&&itemTitle===title)score+=5;
+    else if(title&&itemTitle&&(itemTitle.includes(title)||title.includes(itemTitle)))score+=2;
+    if(album&&itemAlbum===album)score+=5;
+    else if(album&&itemAlbum&&(itemAlbum.includes(album)||album.includes(itemAlbum)))score+=2;
+    if(search.entity==='album'&&item.wrapperType==='collection')score+=1;
+    if(item.artworkUrl100&&score>bestScore){best=item;bestScore=score}
+   }
+   if(bestScore>=10)break;
+  }catch(error){lastError=error?.message||String(error);tried.push(search.label+': request failed ('+lastError+')')}
+ }
+ if(best&&bestScore>=5){
+  const url=best.artworkUrl100?.replace(/\d+x\d+bb/,'600x600bb')||best.artworkUrl100;
+  if(url)return {url,diagnostic:'Found a catalogue match: '+(best.artistName||'Unknown artist')+' · '+(best.collectionName||best.trackName||'Unknown album')+' (match score '+bestScore+').' };
+ }
+ const candidate=best?(best.artistName+' · '+(best.collectionName||best.trackName)+' (score '+bestScore+')'):'no sufficiently close result';
+ return {url:null,diagnostic:(lastError?'Artwork search error: '+lastError+'. ':'No confident artwork match: '+candidate+'. ')+ 'Searches: '+(tried.join('; ')||'none')+'. Total catalogue results: '+totalResults+'.'};
+}
+async function applyArtwork(file,track,diagnostics=null){
  if(track.cover_url)return false;
  const tags=await readEmbeddedTags(file);
- let cover=null;
- if(tags.picture)cover=await compactArtwork(tags.picture);
- if(!cover)cover=await findOnlineArtwork(track);
- if(!cover)return false;
+ let cover=null,source='';
+ if(tags.picture){cover=await compactArtwork(tags.picture);if(cover)source='embedded artwork'}
+ let online=null;
+ if(!cover){online=await findOnlineArtwork(track);cover=online.url;if(cover)source='Apple catalogue'}
+ if(!cover){
+  const detail=online?.diagnostic||'No embedded artwork was found in the audio file.';
+  if(diagnostics)diagnostics.push((track.title||'Track')+': artwork not found. '+detail);
+  console.info('SPINDLE artwork lookup:',track.title,detail);
+  return false;
+ }
  const {error}=await client.from('tracks').update({cover_url:cover}).eq('id',track.id);
- if(error)throw error;
+ if(error){if(diagnostics)diagnostics.push((track.title||'Track')+': artwork found but could not be saved: '+error.message);throw error}
  track.cover_url=cover;
  render();
  if(current>=0&&tracks[current]?.id===track.id){const playerCover=document.querySelector('.now .cover');if(playerCover)playerCover.innerHTML='<img src="'+escapeHtml(cover)+'" alt="">'}
+ console.info('SPINDLE artwork found for',track.title,'using',source);
  return true;
 }
 async function applyEmbeddedTags(file,track){
@@ -171,11 +209,11 @@ async function identifyMissingTracks(){
    try{tagsFound=await applyEmbeddedTags(file,track)}catch(tagError){console.warn('SPINDLE: embedded tag update failed',tagError)}
    const acoustidMatched=await identifyTrack(file,track,true,diagnostics);
    let artworkFound=false;
-   try{artworkFound=await applyArtwork(file,track)}catch(artError){console.warn('SPINDLE: artwork update failed',artError)}
+   try{artworkFound=await applyArtwork(file,track,diagnostics)}catch(artError){console.warn('SPINDLE: artwork update failed',artError)}
    if(tagsFound||acoustidMatched||artworkFound)matched++;
    checked++;
   }
-  const details=diagnostics.length?"\\n\\nDetails:\\n"+diagnostics.slice(0,5).join("\\n"):"";
+  const details=diagnostics.length?"\\n\\nDetails:\\n"+diagnostics.slice(0,8).join("\\n"):"";
   alert("Identification finished. Matched "+matched+" of "+checked+" tracks."+details);
  }catch(error){
   console.error("SPINDLE identification scan stopped:",error);
