@@ -1,1 +1,39 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#090b10"><title>SPINDLE · Your music, your space</title><link rel="stylesheet" href="./styles.css"><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script></head><body><div class="shell"><aside class="sidebar"><a class="brand" href="#"><span class="brand-mark">S</span> SPINDLE</a><nav><a class="active" href="#home">⌂ <span>Home</span></a><a href="#library">▤ <span>Your library</span></a></nav><div class="side-label">YOUR COLLECTION</div><button id="newPlaylist" class="side-action">＋ New playlist</button><div class="side-note">Your music. Your space.</div><div class="account"><span class="avatar">S</span><span id="accountText">Not signed in</span></div></aside><main id="home"><header><div class="eyebrow">YOUR PERSONAL MUSIC SPACE</div><div class="topline"><h1>Your sound, your rules.</h1><div class="auth-actions"><button class="ghost" id="loginBtn">Log in</button><button class="primary" id="signupBtn">Create account</button><button class="ghost hidden" id="logoutBtn">Log out</button></div></div></header><section class="hero"><div><div class="pill">✦ YOUR PRIVATE LIBRARY</div><h2>Every track.<br><em>In its place.</em></h2><p>Bring your collection together and listen wherever you are.</p><button class="primary" id="uploadHero">＋ Add music</button><input id="fileInput" type="file" accept="audio/*" multiple hidden></div><div class="vinyl"><div class="record"><div class="record-hole"></div></div><span class="vinyl-caption">SPINDLE</span></div></section><section class="section-head" id="library"><div><div class="eyebrow">THE COLLECTION</div><h2>Your library</h2></div><div class="library-actions"><input id="search" placeholder="Search tracks or artists…" aria-label="Search"><button class="ghost" id="uploadBtn">＋ Upload</button></div></section><section id="tracks" class="tracks"><div class="empty"><div class="empty-icon">♫</div><h3>Your library starts here</h3><p>Upload audio files you own to see them here.</p></div></section><footer>SPINDLE <span>Private by design · Built for your collection</span></footer></main></div><div class="player"><div class="now"><div class="cover">♫</div><div><strong id="nowTitle">Nothing playing</strong><small id="nowArtist">Choose a track from your library</small></div></div><div class="controls"><button id="prev" aria-label="Previous">|◀</button><button id="play" class="play" aria-label="Play">▶</button><button id="next" aria-label="Next">▶|</button><audio id="audio"></audio><div class="progress"><span id="elapsed">0:00</span><input id="seek" type="range" min="0" max="1000" value="0"><span id="duration">0:00</span></div></div><div class="volume">♫ <input id="volume" type="range" min="0" max="1" step=".01" value=".8"></div></div><dialog id="authDialog"><form method="dialog" id="authForm"><button class="close" value="cancel">×</button><div class="eyebrow">WELCOME TO SPINDLE</div><h2 id="authTitle">Log in</h2><label>Email<input type="email" id="email" required autocomplete="email"></label><label>Password<input type="password" id="password" required minlength="6" autocomplete="current-password"></label><button class="primary wide" id="authSubmit" type="submit">Log in</button><p id="authMessage"></p></form></dialog><script src="./config.js"></script><script src="./app.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#090b10">
+<title>SPINDLE · Your music, your space</title>
+<link rel="stylesheet" href="./styles.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+<div class="shell">
+ <aside class="sidebar">
+  <a class="brand" href="#"><span class="brand-mark">S</span> SPINDLE</a>
+  <nav><a class="active" href="#home">⌂ <span>Home</span></a><a href="#library">▤ <span>Your library</span></a></nav>
+  <div class="side-label">YOUR COLLECTION</div>
+  <button id="allTracks" class="side-action active">♫ All tracks</button>
+  <button id="newPlaylist" class="side-action">＋ New playlist</button>
+  <div id="playlistList" class="playlist-list"></div>
+  <div class="side-note">Your music. Your space.</div>
+  <div class="account"><span class="avatar">S</span><span id="accountText">Not signed in</span></div>
+ </aside>
+ <main id="home">
+  <header><div class="eyebrow">YOUR PERSONAL MUSIC SPACE</div><div class="topline"><h1>Your sound, your rules.</h1><div class="auth-actions"><button class="ghost" id="loginBtn">Log in</button><button class="primary" id="signupBtn">Create account</button><button class="ghost hidden" id="logoutBtn">Log out</button></div></div></header>
+  <section class="hero"><div><div class="pill">✦ YOUR PRIVATE LIBRARY</div><h2>Every track.<br><em>In its place.</em></h2><p>Bring your collection together and listen wherever you are.</p><button class="primary" id="uploadHero">＋ Add music</button><input id="fileInput" type="file" accept="audio/*" multiple hidden></div><div class="vinyl"><div class="record"><div class="record-hole"></div></div><span class="vinyl-caption">SPINDLE</span></div></section>
+  <section class="section-head" id="library"><div><div class="eyebrow">THE COLLECTION</div><h2 id="libraryTitle">Your library</h2></div><div class="library-actions"><input id="search" placeholder="Search tracks or artists…" aria-label="Search"><button class="ghost" id="uploadBtn">＋ Upload</button><button class="ghost hidden" id="deletePlaylist">Delete playlist</button></div></section>
+  <section id="tracks" class="tracks"><div class="empty"><div class="empty-icon">♫</div><h3>Your library starts here</h3><p>Upload audio files you own to see them here.</p></div></section>
+  <footer>SPINDLE <span>Private by design · Built for your collection</span></footer>
+ </main>
+</div>
+<div class="player">
+ <div class="now"><div class="cover">♫</div><div><strong id="nowTitle">Nothing playing</strong><small id="nowArtist">Choose a track from your library</small></div></div>
+ <div class="controls"><button id="prev" aria-label="Previous">|◀</button><button id="play" class="play" aria-label="Play">▶</button><button id="next" aria-label="Next">▶|</button><audio id="audio"></audio><div class="progress"><span id="elapsed">0:00</span><input id="seek" type="range" min="0" max="1000" value="0"><span id="duration">0:00</span></div></div>
+ <div class="volume">♫ <input id="volume" type="range" min="0" max="1" step=".01" value=".8"></div>
+</div>
+<dialog id="authDialog"><form method="dialog" id="authForm"><button class="close" value="cancel">×</button><div class="eyebrow">WELCOME TO SPINDLE</div><h2 id="authTitle">Log in</h2><label>Email<input type="email" id="email" required autocomplete="email"></label><label>Password<input type="password" id="password" required minlength="6" autocomplete="current-password"></label><button class="primary wide" id="authSubmit" type="submit">Log in</button><p id="authMessage"></p></form></dialog>
+<script src="./config.js"></script><script src="./app.js"></script>
+</body>
+</html>
