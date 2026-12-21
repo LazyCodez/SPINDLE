@@ -55,6 +55,7 @@ import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.realtime.Realtime
 import io.github.jan.supabase.realtime.RealtimeChannel
 import io.github.jan.supabase.realtime.realtime
+import kotlinx.serialization.json.JsonPrimitive
 import io.github.jan.supabase.storage.Storage
 import io.github.jan.supabase.storage.storage
 import kotlinx.coroutines.launch
@@ -122,7 +123,7 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean) {
                 try { supabase.realtime.removeChannel(old) } catch (_: Exception) { }
             }
             supabase.realtime.connect()
-            phonePlaybackChannel = supabase.channel("spindle:user:$userId") {
+            phonePlaybackChannel = supabase.realtime.channel("spindle:user:$userId") {
                 isPrivate = true
             }
             phonePlaybackUserId = userId
@@ -134,13 +135,13 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean) {
         } else {
             channel.track(
                 kotlinx.serialization.json.buildJsonObject {
-                    put("device", "android")
-                    put("track_id", track.id)
-                    put("title", track.title)
-                    track.artist?.let { put("artist", it) }
-                    track.album?.let { put("album", it) }
-                    put("is_playing", playing)
-                    put("updated_at", java.time.Instant.now().toString())
+                    put("device", JsonPrimitive("android"))
+                    put("track_id", JsonPrimitive(track.id))
+                    put("title", JsonPrimitive(track.title))
+                    track.artist?.let { put("artist", JsonPrimitive(it)) }
+                    track.album?.let { put("album", JsonPrimitive(it)) }
+                    put("is_playing", JsonPrimitive(playing))
+                    put("updated_at", JsonPrimitive(java.time.Instant.now().toString()))
                 }
             )
         }
