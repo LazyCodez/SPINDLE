@@ -118,27 +118,30 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean) {
     val userId = supabase.auth.currentSessionOrNull()?.user?.id ?: return
     try {
         if (phonePlaybackChannel == null || phonePlaybackUserId != userId) {
-            phonePlaybackChannel?.let { old -> try { old.leave() } catch (_: Exception) { } }
+            phonePlaybackChannel?.let { old ->
+                try { supabase.realtime.removeChannel(old) } catch (_: Exception) { }
+            }
             supabase.realtime.connect()
-            phonePlaybackChannel = supabase.realtime.createChannel("spindle:user:$userId") {
+            phonePlaybackChannel = supabase.channel("spindle:user:$userId") {
                 isPrivate = true
             }
             phonePlaybackUserId = userId
-            phonePlaybackChannel?.join(blockUntilJoined = true)
+            phonePlaybackChannel?.subscribe(blockUntilSubscribed = true)
         }
         val channel = phonePlaybackChannel ?: return
         if (track == null) {
             channel.untrack()
         } else {
             channel.track(
-                PhonePlaybackPresence(
-                    track_id = track.id,
-                    title = track.title,
-                    artist = track.artist,
-                    album = track.album,
-                    is_playing = playing,
-                    updated_at = java.time.Instant.now().toString()
-                )
+                kotlinx.serialization.json.buildJsonObject {
+                    put("device", "android")
+                    put("track_id", track.id)
+                    put("title", track.title)
+                    track.artist?.let { put("artist", it) }
+                    track.album?.let { put("album", it) }
+                    put("is_playing", playing)
+                    put("updated_at", java.time.Instant.now().toString())
+                }
             )
         }
     } catch (_: Exception) {
