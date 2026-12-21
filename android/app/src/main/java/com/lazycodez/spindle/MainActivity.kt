@@ -8,7 +8,9 @@ import android.os.Bundle
 import android.content.Context
 import java.io.File
 import java.net.URL
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -116,7 +118,7 @@ private data class PhonePlaybackPresence(
 private var phonePlaybackChannel: RealtimeChannel? = null
 private var phonePlaybackUserId: String? = null
 
-private suspend fun publishPhonePlayback(track: Track?, playing: Boolean) {
+private suspend fun publishPhonePlayback(track: Track?, playing: Boolean, scope: CoroutineScope) {
     val userId = supabase.auth.currentSessionOrNull()?.user?.id ?: return
     try {
         if (phonePlaybackChannel == null || phonePlaybackUserId != userId) {
@@ -124,14 +126,21 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean) {
                 try { supabase.realtime.removeChannel(old) } catch (_: Exception) { }
             }
             supabase.realtime.connect()
-            phonePlaybackChannel = supabase.channel("spindle:user:$userId") {
+            val channel = supabase.channel("spindle:user:$userId") {
                 isPrivate = true
                 presence {
                     key = "android-$userId"
                 }
             }
+            phonePlaybackChannel = channel
             phonePlaybackUserId = userId
-            phonePlaybackChannel?.subscribe(blockUntilSubscribed = true)
+
+            // The supabase-kt 3.5.0 SDK only enables presence when a presence
+            // callback is registered before subscribe(). The listener must be
+            // active before joining, otherwise track() is silently unavailable
+            // to other clients even though the channel itself connects.
+            channel.presenceChangeFlow().launchIn(scope)
+            channel.subscribe(blockUntilSubscribed = true)
         }
         val channel = phonePlaybackChannel ?: return
         if (track == null) {
@@ -234,12 +243,12 @@ private fun SpindleApp() {
                 playbackPosition = 0
                 playbackDuration = player.duration.coerceAtLeast(0)
                 message = "Now playing"
-                scope.launch { publishPhonePlayback(track, true) }
+                scope.launch { publishPhonePlayback(track, true, scope) }
             }
             mediaPlayer.setOnCompletionListener {
                 val next = queue.getOrNull(queue.indexOfFirst { it.id == track.id } + 1)
                 if (next != null) scope.launch { playTrack(next, queue) }
-                else { isPlaying = false; playbackPosition = playbackDuration; scope.launch { publishPhonePlayback(track, false) } }
+                else { isPlaying = false; playbackPosition = playbackDuration; scope.launch { publishPhonePlayback(track, false, scope) } }
             }
             mediaPlayer.setOnErrorListener { _, _, _ ->
                 isPlaying = false
@@ -561,8 +570,8 @@ private fun SpindleApp() {
                                         Icon(Icons.Default.SkipPrevious, "Previous", tint = Muted)
                                     }
                                     IconButton(onClick = {
-                                        if (mediaPlayer.isPlaying) { mediaPlayer.pause(); isPlaying = false; currentTrack?.let { t -> scope.launch { publishPhonePlayback(t, false) } } }
-                                        else { try { mediaPlayer.start(); isPlaying = true; currentTrack?.let { t -> scope.launch { publishPhonePlayback(t, true) } } } catch (_: Exception) { } }
+                                        if (mediaPlayer.isPlaying) { mediaPlayer.pause(); isPlaying = false; currentTrack?.let { t -> scope.launch { publishPhonePlayback(t, false, scope) } } }
+                                        else { try { mediaPlayer.start(); isPlaying = true; currentTrack?.let { t -> scope.launch { publishPhonePlayback(t, true, scope) } } } catch (_: Exception) { } }
                                     }) {
                                         Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Accent)
                                     }
@@ -626,8 +635,8 @@ private fun SpindleApp() {
                                             Icon(Icons.Default.SkipPrevious, "Previous track", tint = Color.White, modifier = Modifier.size(38.dp))
                                         }
                                         IconButton(onClick = {
-                                            if (mediaPlayer.isPlaying) { mediaPlayer.pause(); isPlaying = false; currentTrack?.let { t -> scope.launch { publishPhonePlayback(t, false) } } }
-                                            else { try { mediaPlayer.start(); isPlaying = true; currentTrack?.let { t -> scope.launch { publishPhonePlayback(t, true) } } } catch (_: Exception) { } }
+                                            if (mediaPlayer.isPlaying) { mediaPlayer.pause(); isPlaying = false; currentTrack?.let { t -> scope.launch { publishPhonePlayback(t, false, scope) } } }
+                                            else { try { mediaPlayer.start(); isPlaying = true; currentTrack?.let { t -> scope.launch { publishPhonePlayback(t, true, scope) } } } catch (_: Exception) { } }
                                         }, modifier = Modifier.size(68.dp)) {
                                             Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                                 "Play or pause", tint = Color.White, modifier = Modifier.size(48.dp))
