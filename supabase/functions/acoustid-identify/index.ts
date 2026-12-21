@@ -14,7 +14,6 @@ function reply(body: Record<string, unknown>, status = 200) {
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return reply({ error: "Method not allowed." }, 405);
-
   const authorization = req.headers.get("Authorization");
   if (!authorization?.startsWith("Bearer ")) return reply({ error: "Sign in to SPINDLE first." }, 401);
 
@@ -56,14 +55,8 @@ Deno.serve(async (req: Request) => {
     return reply({ error: "Connect and approve AcoustID in your SPINDLE account first." }, 403);
   }
 
-  const params = new URLSearchParams({
-    duration: String(Math.round(duration)),
-    fingerprint,
-  });
-  params.append("meta", "recordings");
-  params.append("meta", "releasegroups");
-  params.append("meta", "releases");
-
+  const params = new URLSearchParams({ duration: String(Math.round(duration)), fingerprint });
+  params.set("meta", "recordings+releasegroups+releases");
   const response = await fetch("https://api.acoustid.org/v2/lookup", {
     method: "POST",
     headers: {
@@ -73,24 +66,43 @@ Deno.serve(async (req: Request) => {
     },
     body: params,
   });
-
   let result: any;
   try { result = await response.json(); }
   catch { return reply({ error: "AcoustID returned an unreadable response." }, 502); }
   if (!response.ok || result.status !== "ok") {
+    console.error("AcoustID lookup error:", response.status, result.error?.message ?? result.status);
     return reply({ error: result.error?.message ?? "AcoustID lookup failed." }, 502);
   }
+  console.info("AcoustID lookup completed; result count:", (result.results ?? []).length);
 
-  const candidates = (result.results ?? [])
+  const rawResults = result.results ?? [];
+  const resultSummary = rawResults.map((item: any) => ({
+    score: Number(item.score) || 0,
+    recordingCount: Array.isArray(item.recordings) ? item.recordings.length : 0,
+  }));
+  const bestScore = resultSummary.length ? Math.max(...resultSummary.map((item: any) => item.score)) : null;
+  const recordingCount = resultSummary.reduce((total: number, item: any) => total + item.recordingCount, 0);
+  console.info("AcoustID candidate diagnostics:", JSON.stringify({
+    resultCount: rawResults.length, bestScore, recordingCount, minimumScore: 0.75,
+  }));
+
+  const candidates = rawResults
     .filter((item: any) => Number(item.score) >= 0.75)
-    .flatMap((item: any) => (item.recordings ?? []).map((recording: any) => ({
-      score: Number(item.score),
-      recording,
-    })))
+    .flatMap((item: any) => (item.recordings ?? []).map((recording: any) => ({ score: Number(item.score), recording })))
     .sort((a: any, b: any) => b.score - a.score);
-
   const match = candidates[0];
-  if (!match) return reply({ matched: false });
+  if (!match) {
+    return reply({
+      matched: false,
+      diagnostics: {
+        result_count: rawResults.length,
+        best_score: bestScore,
+        recording_count: recordingCount,
+        minimum_score: 0.75,
+      },
+    });
+  }
+  console.info("AcoustID recording candidate selected; score:", match.score);
 
   const recording = match.recording;
   const artist = (recording.artists ?? []).map((item: any) => item.name).filter(Boolean).join(", ");
@@ -99,7 +111,6 @@ Deno.serve(async (req: Request) => {
   const releaseId = release?.id ?? null;
   const releaseGroupId = releaseGroup?.id ?? null;
   let coverUrl: string | null = null;
-
   if (releaseId) coverUrl = `https://coverartarchive.org/release/${encodeURIComponent(releaseId)}/front-250`;
   else if (releaseGroupId) coverUrl = `https://coverartarchive.org/release-group/${encodeURIComponent(releaseGroupId)}/front-250`;
 
