@@ -13,8 +13,8 @@ android {
         applicationId = "com.lazycodez.spindle"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.7.0"
         buildConfigField("String", "SUPABASE_URL", "\"https://gkklnyhaurttgihyrawd.supabase.co\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_lyY3jK5DM9ug7klVlQgffw_k_BwTIGp\"")
     }
