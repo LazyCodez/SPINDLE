@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.WebSockets;
+using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -23,6 +25,12 @@ public partial class MainWindow : Window
     private List<TrackItem> _tracks = new();
     private List<PlaylistItem> _playlists = new();
     private string? _accessToken;
+    private string? _userId;
+    private ClientWebSocket? _realtimeSocket;
+    private CancellationTokenSource? _realtimeCts;
+    private Task? _realtimeReceiveTask;
+    private Task? _realtimeHeartbeatTask;
+    private readonly SemaphoreSlim _realtimeSendLock = new(1, 1);
     private TrackItem? _currentTrack;
     private bool _changingPlaylist;
 
@@ -35,7 +43,7 @@ public partial class MainWindow : Window
         SearchBox.ToolTip = "Search tracks, artists or albums";
         EmailBox.Text = "";
         _player.MediaEnded += (_, _) => Dispatcher.Invoke(() => PlayPauseButton.Content = "Play");
-        Closed += (_, _) => _player.Close();
+        Closed += async (_, _) => { await StopRealtimePlaybackAsync(); _player.Close(); };
     }
 
     private void SetAuthStatus(string value) => AuthStatus.Text = value;
@@ -86,9 +94,12 @@ public partial class MainWindow : Window
                 return;
             }
             _accessToken = token.GetString();
+            _userId = doc.RootElement.TryGetProperty("user", out var user) && user.TryGetProperty("id", out var userId)
+                ? userId.GetString() : null;
             AuthPanel.Visibility = Visibility.Collapsed;
             LibraryPanel.Visibility = Visibility.Visible;
             await LoadLibraryAsync();
+            await StartRealtimePlaybackAsync();
         }
         catch (Exception ex) { SetAuthStatus(ex.Message); }
         finally { SignInButton.IsEnabled = true; }
@@ -191,6 +202,187 @@ public partial class MainWindow : Window
         catch (Exception ex) { SetLibraryStatus($"Couldn't play track: {ex.Message}"); }
     }
 
+
+    private async Task StartRealtimePlaybackAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_accessToken) || string.IsNullOrWhiteSpace(_userId)) return;
+        try
+        {
+            await StopRealtimePlaybackAsync();
+            var socket = new ClientWebSocket();
+            _realtimeSocket = socket;
+            _realtimeCts = new CancellationTokenSource();
+            var token = _realtimeCts.Token;
+            var wsUrl = "wss://gkklnyhaurttgihyrawd.supabase.co/realtime/v1/websocket?apikey=" +
+                Uri.EscapeDataString(SupabaseKey) + "&vsn=1.0.0";
+            await socket.ConnectAsync(new Uri(wsUrl), token);
+            var topic = "realtime:spindle:user:" + _userId;
+            await SendRealtimeAsync(new
+            {
+                topic,
+                @event = "phx_join",
+                payload = new
+                {
+                    access_token = _accessToken,
+                    config = new
+                    {
+                        broadcast = new { ack = false, self = false },
+                        presence = new { key = "windows-" + Guid.NewGuid().ToString("N") },
+                        postgres_changes = Array.Empty<object>(),
+                        @private = true
+                    }
+                },
+                @ref = "1",
+                join_ref = "1"
+            }, token);
+            _realtimeReceiveTask = Task.Run(() => ReceiveRealtimeAsync(topic, token), token);
+            _realtimeHeartbeatTask = Task.Run(() => HeartbeatRealtimeAsync(token), token);
+        }
+        catch (Exception ex)
+        {
+            RemotePlaybackStatus.Text = "Live phone status unavailable";
+            System.Diagnostics.Debug.WriteLine("SPINDLE Realtime connection: " + ex.Message);
+            await StopRealtimePlaybackAsync();
+        }
+    }
+
+    private async Task SendRealtimeAsync(object message, CancellationToken token)
+    {
+        var socket = _realtimeSocket;
+        if (socket?.State != WebSocketState.Open) return;
+        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message));
+        await _realtimeSendLock.WaitAsync(token);
+        try
+        {
+            if (socket.State == WebSocketState.Open)
+                await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, token);
+        }
+        finally { _realtimeSendLock.Release(); }
+    }
+
+    private async Task HeartbeatRealtimeAsync(CancellationToken token)
+    {
+        var counter = 2;
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(25), token);
+                await SendRealtimeAsync(new { topic = "phoenix", @event = "heartbeat", payload = new { }, @ref = (counter++).ToString() }, token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine("SPINDLE heartbeat: " + ex.Message); }
+    }
+
+    private async Task ReceiveRealtimeAsync(string topic, CancellationToken token)
+    {
+        var socket = _realtimeSocket;
+        if (socket is null) return;
+        var buffer = new byte[8192];
+        try
+        {
+            while (!token.IsCancellationRequested && socket.State == WebSocketState.Open)
+            {
+                using var stream = new MemoryStream();
+                WebSocketReceiveResult result;
+                do
+                {
+                    result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), token);
+                    if (result.MessageType == WebSocketMessageType.Close) return;
+                    stream.Write(buffer, 0, result.Count);
+                } while (!result.EndOfMessage);
+                using var doc = JsonDocument.Parse(stream.ToArray());
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("event", out var eventNode) || !root.TryGetProperty("payload", out var payload)) continue;
+                var eventName = eventNode.GetString();
+                if (eventName == "presence_state")
+                {
+                    SetRemotePlayback(FindAndroidPresence(payload));
+                }
+                else if (eventName == "presence_diff")
+                {
+                    var joined = payload.TryGetProperty("joins", out var joins) ? FindAndroidPresence(joins) : null;
+                    var left = payload.TryGetProperty("leaves", out var leaves) ? FindAndroidPresence(leaves) : null;
+                    if (joined.HasValue) SetRemotePlayback(joined);
+                    else if (left.HasValue) SetRemotePlayback(null);
+                }
+                else if (eventName == "phx_error" || eventName == "phx_close")
+                {
+                    SetRemotePlayback(null);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine("SPINDLE Realtime receive: " + ex.Message);
+            SetRemotePlayback(null);
+        }
+    }
+
+    private static JsonElement? FindAndroidPresence(JsonElement node)
+    {
+        if (node.ValueKind == JsonValueKind.Object)
+        {
+            if (node.TryGetProperty("device", out var device) &&
+                string.Equals(device.GetString(), "android", StringComparison.OrdinalIgnoreCase) &&
+                node.TryGetProperty("title", out _))
+                return node;
+            foreach (var property in node.EnumerateObject())
+            {
+                var found = FindAndroidPresence(property.Value);
+                if (found.HasValue) return found;
+            }
+        }
+        else if (node.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in node.EnumerateArray())
+            {
+                var found = FindAndroidPresence(item);
+                if (found.HasValue) return found;
+            }
+        }
+        return null;
+    }
+
+    private void SetRemotePlayback(JsonElement? presence)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (!presence.HasValue)
+            {
+                RemotePlaybackStatus.Text = "";
+                return;
+            }
+            var item = presence.Value;
+            var title = item.TryGetProperty("title", out var titleNode) ? titleNode.GetString() : "Unknown track";
+            var artist = item.TryGetProperty("artist", out var artistNode) ? artistNode.GetString() : null;
+            var playing = item.TryGetProperty("is_playing", out var playingNode) && playingNode.ValueKind == JsonValueKind.True;
+            RemotePlaybackStatus.Text = (playing ? "Playing on Android: " : "Paused on Android: ") +
+                title + (string.IsNullOrWhiteSpace(artist) ? "" : " · " + artist);
+        });
+    }
+
+    private async Task StopRealtimePlaybackAsync()
+    {
+        try
+        {
+            _realtimeCts?.Cancel();
+            if (_realtimeSocket?.State == WebSocketState.Open)
+                await _realtimeSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "SPINDLE closed", CancellationToken.None);
+        }
+        catch { }
+        finally
+        {
+            _realtimeSocket?.Dispose();
+            _realtimeSocket = null;
+            _realtimeCts?.Dispose();
+            _realtimeCts = null;
+            RemotePlaybackStatus.Text = "";
+        }
+    }
+
     private void PlayPause_Click(object sender, RoutedEventArgs e)
     {
         if (_currentTrack is null) return;
@@ -209,7 +401,9 @@ public partial class MainWindow : Window
     private void SignOut_Click(object sender, RoutedEventArgs e)
     {
         _player.Stop();
+        _ = StopRealtimePlaybackAsync();
         _accessToken = null;
+        _userId = null;
         _currentTrack = null;
         _tracks.Clear();
         _visibleTracks.Clear();
