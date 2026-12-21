@@ -15,3 +15,7 @@
 @media(max-width:760px){.track-type{display:none}.track{grid-template-columns:38px minmax(0,1fr) auto auto}.track-action{padding:5px!important}}
 
 .acoustid-panel h2{margin:8px 0 10px}.acoustid-panel p{color:var(--muted);font-size:13px}.acoustid-code{margin:14px 0;padding:14px;border:1px dashed #52623d;border-radius:10px;color:var(--accent);font-size:25px;font-weight:850;letter-spacing:3px;text-align:center}.acoustid-link{display:inline-block;color:var(--accent);font-size:13px;margin:5px 0 12px}.acoustid-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}.acoustid-note{font-size:11px!important;margin-top:20px;border-top:1px solid var(--line);padding-top:12px}
+
+.track-cover{overflow:hidden;flex-shrink:0}
+.track-cover img{width:100%;height:100%;object-fit:cover;display:block}
+#identifyMissing:disabled{opacity:.55;cursor:wait}
