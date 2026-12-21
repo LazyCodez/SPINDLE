@@ -18,6 +18,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: janis-me/rusty-chromaprint-wasm
+          path: .chromaprint-source
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: jetli/wasm-pack-action@v0.4.0
+      - name: Build browser-native Chromaprint WebAssembly
+        run: |
+          wasm-pack build .chromaprint-source/packages/chromaprint-wasm \
+            --target web \
+            --out-dir "$GITHUB_WORKSPACE/web/vendor/chromaprint" \
+            --no-pack
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
