@@ -14,7 +14,7 @@ async function acoustidCall(action){
 }
 
 async function fingerprintAudio(file){
- if(!chromaprintPromise)chromaprintPromise=import("https://esm.sh/rusty-chromaprint-wasm@0.1.5").then(async mod=>{if(mod.default)await mod.default();return mod;});
+ if(!chromaprintPromise)chromaprintPromise=(async()=>{let lastError;for(const url of ["https://cdn.jsdelivr.net/npm/rusty-chromaprint-wasm@0.1.5/+esm","https://esm.sh/rusty-chromaprint-wasm@0.1.5?bundle"]){try{const mod=await import(url);if(typeof mod.default==="function")await mod.default();if(typeof mod.fingerprintFromSamples!=="function")throw new Error("Chromaprint loaded but fingerprintFromSamples is missing.");return mod;}catch(error){lastError=error;console.warn("SPINDLE: Chromaprint CDN failed:",url,error);}}throw new Error("Could not load the audio fingerprint engine from either CDN. "+(lastError?.message||String(lastError)));})();
  const chromaprint=await chromaprintPromise;
  const context=new AudioContext();
  let audioBuffer;
