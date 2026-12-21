@@ -3,7 +3,7 @@ const cfg=window.SPINDLE_CONFIG||{};
 const ready=cfg.supabaseUrl&&!cfg.supabaseUrl.includes("YOUR_PROJECT")&&cfg.supabaseAnonKey&&!cfg.supabaseAnonKey.includes("YOUR_SUPABASE");
 const client=ready?window.supabase.createClient(cfg.supabaseUrl,cfg.supabaseAnonKey):null;
 const $=id=>document.getElementById(id);
-let tracks=[],playlists=[],playlistTrackIds=new Set(),activePlaylistId=null,current=-1,mode="login",acoustidTimer=null,chromaprintPromise=null;
+let tracks=[],playlists=[],playlistTrackIds=new Set(),activePlaylistId=null,current=-1,mode="login",acoustidTimer=null,chromaprintPromise=null,playbackChannel=null,playbackUserId=null;
 const audio=$("audio"),fmt=n=>Number.isFinite(n)?Math.floor(n/60)+":"+String(Math.floor(n%60)).padStart(2,"0"):"0:00";
 const escapeHtml=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function readEmbeddedTags(file){
@@ -288,18 +288,44 @@ async function disconnectAcoustid(){
 }
 function authDialog(m){mode=m;$("authTitle").textContent=m==="signup"?"Create your account":"Log in";$("authSubmit").textContent=m==="signup"?"Create account":"Log in";$("authMessage").textContent="";$("authDialog").showModal()}
 function userChanged(u){$("accountText").textContent=u?.email||"Not signed in";$("loginBtn").classList.toggle("hidden",!!u);$("signupBtn").classList.toggle("hidden",!!u);$("logoutBtn").classList.toggle("hidden",!u);$("acoustidBtn").classList.toggle("hidden",!u);$("newPlaylist").disabled=!u}
+
+function renderRemotePlayback(){
+ const node=$("remoteStatus");if(!node)return;
+ const state=playbackChannel?.presenceState?.()||{};
+ const entries=Object.values(state).flat().filter(p=>p?.device==="android"&&p?.title);
+ const latest=entries.sort((a,b)=>String(b.updated_at||"").localeCompare(String(a.updated_at||"")))[0];
+ node.textContent=latest?(latest.is_playing?"Playing on your Android phone: ":"Paused on your Android phone: ")+latest.title+(latest.artist?" · "+latest.artist:""):"";
+ node.classList.toggle("hidden",!latest);
+}
+async function connectPlaybackPresence(user){
+ if(!client||!user?.id)return;
+ if(playbackChannel&&playbackUserId===user.id){renderRemotePlayback();return}
+ if(playbackChannel)await client.removeChannel(playbackChannel);
+ playbackUserId=user.id;
+ playbackChannel=client.channel("spindle:user:"+user.id,{config:{private:true,presence:{key:"web-"+crypto.randomUUID()}}});
+ playbackChannel.on("presence",{event:"sync"},renderRemotePlayback)
+  .on("presence",{event:"join"},renderRemotePlayback)
+  .on("presence",{event:"leave"},renderRemotePlayback)
+  .subscribe(status=>{if(status==="SUBSCRIBED")renderRemotePlayback();});
+}
+async function disconnectPlaybackPresence(){
+ if(playbackChannel&&client)await client.removeChannel(playbackChannel);
+ playbackChannel=null;playbackUserId=null;
+ const node=$("remoteStatus");if(node){node.textContent="";node.classList.add("hidden")}
+}
+
 async function refresh(){
  if(!client)return;
  const {data:{user},error:authError}=await client.auth.getUser();
  if(authError){console.error(authError);return}
  userChanged(user);
- if(!user){if(acoustidTimer)clearInterval(acoustidTimer);acoustidTimer=null;tracks=[];playlists=[];playlistTrackIds.clear();activePlaylistId=null;render();renderPlaylists();return}
+ if(!user){await disconnectPlaybackPresence();if(acoustidTimer)clearInterval(acoustidTimer);acoustidTimer=null;tracks=[];playlists=[];playlistTrackIds.clear();activePlaylistId=null;render();renderPlaylists();return}
  const [trackResult,playlistResult]=await Promise.all([
   client.from("tracks").select("*").order("created_at",{ascending:false}),
   client.from("playlists").select("*").order("created_at",{ascending:false})
  ]);
  if(trackResult.error||playlistResult.error){console.error(trackResult.error||playlistResult.error);alert((trackResult.error||playlistResult.error).message);return}
- tracks=trackResult.data||[];playlists=playlistResult.data||[];
+ await connectPlaybackPresence(user);tracks=trackResult.data||[];playlists=playlistResult.data||[];
  if(activePlaylistId&&!playlists.some(p=>p.id===activePlaylistId))activePlaylistId=null;
  await loadActivePlaylist();renderPlaylists();render();refreshAcoustidStatus(false);
 }
