@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.border
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
@@ -30,6 +31,10 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -116,6 +121,11 @@ private fun SpindleApp() {
     var search by remember { mutableStateOf("") }
     var savedTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var downloadingTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var playbackQueue by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var sortMode by remember { mutableStateOf("Recently added") }
+    var isFullPlayer by remember { mutableStateOf(false) }
+    var playbackPosition by remember { mutableIntStateOf(0) }
+    var playbackDuration by remember { mutableIntStateOf(0) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val mediaPlayer = remember { MediaPlayer() }
@@ -144,6 +154,62 @@ private fun SpindleApp() {
             message = e.message ?: "Couldn't load your library. Pull to refresh or try again."
         } finally {
             isRefreshing = false
+        }
+    }
+
+    suspend fun playTrack(track: Track, queue: List<Track>) {
+        try {
+            message = "Preparing ${track.title}…"
+            val localFile = offlineTrackFile(context, track)
+            val source = if (localFile.exists() && localFile.length() > 0) localFile.absolutePath
+                else supabase.storage.from("music").createSignedUrl(track.storage_path, 60.minutes)
+            playbackQueue = queue
+            mediaPlayer.reset()
+            mediaPlayer.setAudioAttributes(AudioAttributes.Builder()
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .setUsage(AudioAttributes.USAGE_MEDIA).build())
+            mediaPlayer.setDataSource(source)
+            mediaPlayer.setOnPreparedListener { player ->
+                player.start()
+                currentTrack = track
+                isPlaying = true
+                playbackPosition = 0
+                playbackDuration = player.duration.coerceAtLeast(0)
+                message = "Now playing"
+            }
+            mediaPlayer.setOnCompletionListener {
+                val next = queue.getOrNull(queue.indexOfFirst { it.id == track.id } + 1)
+                if (next != null) scope.launch { playTrack(next, queue) }
+                else { isPlaying = false; playbackPosition = playbackDuration }
+            }
+            mediaPlayer.setOnErrorListener { _, _, _ ->
+                isPlaying = false
+                message = "Couldn't play this track. Try refreshing your library."
+                true
+            }
+            mediaPlayer.prepareAsync()
+        } catch (e: Exception) {
+            isPlaying = false
+            message = e.message ?: "Couldn't play this track."
+        }
+    }
+
+    fun playAdjacent(offset: Int) {
+        val index = playbackQueue.indexOfFirst { it.id == currentTrack?.id }
+        playbackQueue.getOrNull(index + offset)?.let { next ->
+            scope.launch { playTrack(next, playbackQueue) }
+        }
+    }
+
+    LaunchedEffect(isPlaying, currentTrack) {
+        while (isPlaying && currentTrack != null) {
+            try {
+                if (mediaPlayer.isPlaying) {
+                    playbackPosition = mediaPlayer.currentPosition.coerceAtLeast(0)
+                    playbackDuration = mediaPlayer.duration.coerceAtLeast(0)
+                }
+            } catch (_: Exception) { }
+            kotlinx.coroutines.delay(500)
         }
     }
 
@@ -333,11 +399,23 @@ private fun SpindleApp() {
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    val visibleTracks = tracks.filter { track ->
+                    val filteredTracks = tracks.filter { track ->
                         (visibleTrackIds == null || track.id in visibleTrackIds!!) &&
                             "${track.title} ${track.artist.orEmpty()} ${track.album.orEmpty()}"
                                 .contains(search, ignoreCase = true)
                     }
+                    val visibleTracks = when (sortMode) {
+                        "Artist" -> filteredTracks.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.artist.orEmpty() }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.album.orEmpty() }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+                        "Album" -> filteredTracks.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.album.orEmpty() }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.artist.orEmpty() }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+                        else -> filteredTracks
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("SORT", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        listOf("Recently added", "Artist", "Album").forEach { mode ->
+                            FilterChip(selected = sortMode == mode, onClick = { sortMode = mode }, label = { Text(mode, fontSize = 10.sp) })
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     if (isRefreshing && tracks.isEmpty()) {
                         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = Accent)
@@ -394,75 +472,117 @@ private fun SpindleApp() {
                                     },
                                     isCurrent = currentTrack?.id == track.id,
                                     isPlaying = isPlaying && currentTrack?.id == track.id,
-                                    onClick = {
-                                        scope.launch {
-                                            try {
-                                                message = "Preparing ${track.title}…"
-                                                val localFile = offlineTrackFile(context, track)
-                                                val playbackSource = if (localFile.exists() && localFile.length() > 0) {
-                                                    localFile.absolutePath
-                                                } else {
-                                                    supabase.storage.from("music")
-                                                        .createSignedUrl(track.storage_path, 60.minutes)
-                                                }
-                                                mediaPlayer.reset()
-                                                mediaPlayer.setAudioAttributes(
-                                                    AudioAttributes.Builder()
-                                                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                                                        .build()
-                                                )
-                                                mediaPlayer.setDataSource(playbackSource)
-                                                mediaPlayer.setOnPreparedListener { player ->
-                                                    player.start()
-                                                    currentTrack = track
-                                                    isPlaying = true
-                                                    message = "Now playing"
-                                                }
-                                                mediaPlayer.setOnCompletionListener {
-                                                    isPlaying = false
-                                                }
-                                                mediaPlayer.prepareAsync()
-                                            } catch (e: Exception) {
-                                                isPlaying = false
-                                                message = e.message ?: "Couldn't play this track."
-                                            }
-                                        }
-                                    }
+                                    onClick = { scope.launch { playTrack(track, visibleTracks) } }
                                 )
                             }
                         }
                     }
                     currentTrack?.let { track ->
-                        Surface(
-                            color = Panel,
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AlbumArtwork(track.cover_url, Modifier.size(52.dp))
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                    Text(track.artist ?: "Unknown artist", color = Muted, fontSize = 12.sp)
-                                }
-                                IconButton(onClick = {
-                                    if (mediaPlayer.isPlaying) {
-                                        mediaPlayer.pause()
-                                        isPlaying = false
-                                    } else {
-                                        mediaPlayer.start()
-                                        isPlaying = true
+                        val queueIndex = playbackQueue.indexOfFirst { it.id == track.id }
+                        val nextTrack = playbackQueue.getOrNull(queueIndex + 1)
+                        Surface(color = Panel, shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth().clickable { isFullPlayer = true }) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    AlbumArtwork(track.cover_url, Modifier.size(44.dp))
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        Text("Next: ${nextTrack?.title ?: "End of queue"}", color = Muted, fontSize = 10.sp, maxLines = 1)
                                     }
-                                }) {
-                                    Icon(
-                                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = if (isPlaying) "Pause" else "Play",
-                                        tint = Accent
-                                    )
+                                    IconButton(onClick = { playAdjacent(-1) }, enabled = queueIndex > 0) {
+                                        Icon(Icons.Default.SkipPrevious, "Previous", tint = Muted)
+                                    }
+                                    IconButton(onClick = {
+                                        if (mediaPlayer.isPlaying) { mediaPlayer.pause(); isPlaying = false }
+                                        else { try { mediaPlayer.start(); isPlaying = true } catch (_: Exception) { } }
+                                    }) {
+                                        Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = Accent)
+                                    }
+                                    IconButton(onClick = { playAdjacent(1) }, enabled = nextTrack != null) {
+                                        Icon(Icons.Default.SkipNext, "Next", tint = Accent)
+                                    }
+                                }
+                                LinearProgressIndicator(
+                                    progress = { if (playbackDuration > 0) (playbackPosition.toFloat() / playbackDuration).coerceIn(0f, 1f) else 0f },
+                                    modifier = Modifier.fillMaxWidth().height(3.dp),
+                                    color = Accent, trackColor = Color(0xFF39424E)
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(formatTime(playbackPosition), color = Muted, fontSize = 9.sp)
+                                    Text(formatTime(playbackDuration), color = Muted, fontSize = 9.sp)
+                                }
+                            }
+                        }
+                    }
+                    if (isFullPlayer && currentTrack != null) {
+                        Dialog(onDismissRequest = { isFullPlayer = false },
+                            properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                            val track = currentTrack!!
+                            val queueIndex = playbackQueue.indexOfFirst { it.id == track.id }
+                            val nextTrack = playbackQueue.getOrNull(queueIndex + 1)
+                            Surface(Modifier.fillMaxSize(), color = Background) {
+                                Column(Modifier.fillMaxSize()
+                                    .background(Brush.verticalGradient(listOf(Color(0xFF26383B), Background)))
+                                    .padding(horizontal = 24.dp, vertical = 24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        TextButton(onClick = { isFullPlayer = false }) { Text("DONE", color = Accent) }
+                                        Text("NOW PLAYING", color = Muted, fontSize = 11.sp)
+                                        Text("SPINDLE", color = Accent, fontWeight = FontWeight.Bold)
+                                    }
+                                    Spacer(Modifier.weight(0.5f))
+                                    AlbumArtwork(track.cover_url, Modifier.fillMaxWidth().aspectRatio(1f))
+                                    Spacer(Modifier.height(26.dp))
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(track.album ?: "SPINDLE LIBRARY", color = Muted, fontSize = 11.sp)
+                                            Text(track.title, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                            Text(track.artist ?: "Unknown artist", color = Muted)
+                                        }
+                                        Icon(Icons.Default.MusicNote, "Track", tint = Accent)
+                                    }
+                                    Spacer(Modifier.height(18.dp))
+                                    Slider(value = if (playbackDuration > 0) playbackPosition.toFloat().coerceIn(0f, playbackDuration.toFloat()) else 0f,
+                                        onValueChange = { playbackPosition = it.toInt() },
+                                        onValueChangeFinished = { try { mediaPlayer.seekTo(playbackPosition) } catch (_: Exception) { } },
+                                        valueRange = 0f..playbackDuration.coerceAtLeast(1).toFloat(),
+                                        colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent))
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(formatTime(playbackPosition), color = Muted, fontSize = 11.sp)
+                                        Text(formatTime(playbackDuration), color = Muted, fontSize = 11.sp)
+                                    }
+                                    Spacer(Modifier.height(12.dp))
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { playAdjacent(-1) }, enabled = queueIndex > 0) {
+                                            Icon(Icons.Default.SkipPrevious, "Previous track", tint = Color.White, modifier = Modifier.size(38.dp))
+                                        }
+                                        IconButton(onClick = {
+                                            if (mediaPlayer.isPlaying) { mediaPlayer.pause(); isPlaying = false }
+                                            else { try { mediaPlayer.start(); isPlaying = true } catch (_: Exception) { } }
+                                        }, modifier = Modifier.size(68.dp)) {
+                                            Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                "Play or pause", tint = Color.White, modifier = Modifier.size(48.dp))
+                                        }
+                                        IconButton(onClick = { playAdjacent(1) }, enabled = nextTrack != null) {
+                                            Icon(Icons.Default.SkipNext, "Next track", tint = Color.White, modifier = Modifier.size(38.dp))
+                                        }
+                                    }
+                                    Spacer(Modifier.height(18.dp))
+                                    Surface(color = Color.White.copy(alpha = 0.08f), shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()) {
+                                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            AlbumArtwork(nextTrack?.cover_url, Modifier.size(42.dp))
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text("UP NEXT", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                                Text(nextTrack?.title ?: "End of queue", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                                Text(nextTrack?.artist ?: "No more tracks", color = Muted, fontSize = 11.sp, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.weight(0.5f))
                                 }
                             }
                         }
@@ -471,6 +591,11 @@ private fun SpindleApp() {
             }
         }
     }
+}
+
+private fun formatTime(milliseconds: Int): String {
+    val seconds = milliseconds.coerceAtLeast(0) / 1000
+    return "%d:%02d".format(seconds / 60, seconds % 60)
 }
 
 private fun offlineDirectory(context: Context): File = File(context.filesDir, "offline_music")
