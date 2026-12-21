@@ -19,3 +19,5 @@
 .track-cover{overflow:hidden;flex-shrink:0}
 .track-cover img{width:100%;height:100%;object-fit:cover;display:block}
 #identifyMissing:disabled{opacity:.55;cursor:wait}
+
+.remote-status{display:block;color:var(--accent);font-size:10px;max-width:270px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.remote-status.hidden{display:none}
