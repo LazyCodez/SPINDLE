@@ -127,6 +127,7 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean) {
             phonePlaybackChannel = supabase.channel("spindle:user:$userId") {
                 isPrivate = true
                 presence {
+                    enabled = true
                     key = "android-$userId"
                 }
             }
@@ -149,8 +150,8 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean) {
                 }
             )
         }
-    } catch (_: Exception) {
-        // Playback must continue even if the optional cross-device status is unavailable.
+    } catch (e: Exception) {
+        android.util.Log.e("SPINDLE", "Cross-device playback presence failed", e)
     }
 }
 
