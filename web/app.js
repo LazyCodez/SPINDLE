@@ -3,17 +3,71 @@ const cfg=window.SPINDLE_CONFIG||{};
 const ready=cfg.supabaseUrl&&!cfg.supabaseUrl.includes("YOUR_PROJECT")&&cfg.supabaseAnonKey&&!cfg.supabaseAnonKey.includes("YOUR_SUPABASE");
 const client=ready?window.supabase.createClient(cfg.supabaseUrl,cfg.supabaseAnonKey):null;
 const $=id=>document.getElementById(id);
-let tracks=[],playlists=[],playlistTrackIds=new Set(),activePlaylistId=null,current=-1,mode="login";
+let tracks=[],playlists=[],playlistTrackIds=new Set(),activePlaylistId=null,current=-1,mode="login",acoustidTimer=null;
 const audio=$("audio"),fmt=n=>Number.isFinite(n)?Math.floor(n/60)+":"+String(Math.floor(n%60)).padStart(2,"0"):"0:00";
 const escapeHtml=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function acoustidCall(action){
+ const {data,error}=await client.functions.invoke("acoustid-link",{body:{action}});
+ if(error)throw new Error(error.message||"The AcoustID request failed.");
+ if(data?.error)throw new Error(data.error);
+ return data||{};
+}
+function setAcoustidView(state,message){
+ $("acoustidStatus").textContent=message;
+ $("connectAcoustid").classList.toggle("hidden",state==="approved");
+ $("disconnectAcoustid").classList.toggle("hidden",state!=="approved");
+ $("checkAcoustid").classList.toggle("hidden",state!=="pending");
+}
+async function refreshAcoustidStatus(showErrors=true){
+ if(!client)return;
+ try{
+  const result=await acoustidCall("status");
+  if(result.state==="approved")setAcoustidView("approved","Connected. SPINDLE can use your AcoustID account for music recognition.");
+  else if(result.state==="pending")setAcoustidView("pending","Waiting for approval. Keep this window open while you approve the request.");
+  else setAcoustidView("disconnected","Not connected. Connect AcoustID to enable recognition from 1 January 2027.");
+ }catch(error){if(showErrors)setAcoustidView("error",error.message)}
+}
+async function startAcoustidLink(){
+ $("connectAcoustid").disabled=true;
+ $("acoustidStatus").textContent="Requesting a secure connection…";
+ try{
+  const result=await acoustidCall("start");
+  if(result.state==="approved"){setAcoustidView("approved","Your AcoustID account is already connected.");return}
+  $("acoustidLink").href=result.url;
+  $("acoustidLink").textContent="Open AcoustID approval page";
+  $("acoustidCode").textContent=result.code||"";
+  $("acoustidInstructions").classList.remove("hidden");
+  setAcoustidView("pending","Approve the request on AcoustID, then return here. SPINDLE checks automatically.");
+  if(acoustidTimer)clearInterval(acoustidTimer);
+  acoustidTimer=setInterval(async()=>{
+   try{
+    const status=await acoustidCall("status");
+    if(status.state==="approved"){clearInterval(acoustidTimer);acoustidTimer=null;setAcoustidView("approved","Connected. SPINDLE can use your AcoustID account for music recognition.");}
+    else if(status.state!=="pending"){clearInterval(acoustidTimer);acoustidTimer=null;setAcoustidView("disconnected","The request was not approved or has expired. Start again when ready.");}
+   }catch(error){console.error(error)}
+  },5000);
+ }catch(error){$("acoustidStatus").textContent=error.message}
+ finally{$("connectAcoustid").disabled=false}
+}
+async function disconnectAcoustid(){
+ if(!confirm("Disconnect your AcoustID account from SPINDLE?"))return;
+ try{
+  await acoustidCall("disconnect");
+  if(acoustidTimer)clearInterval(acoustidTimer);
+  acoustidTimer=null;
+  $("acoustidInstructions").classList.add("hidden");
+  $("acoustidCode").textContent="";
+  setAcoustidView("disconnected","AcoustID disconnected.");
+ }catch(error){$("acoustidStatus").textContent=error.message}
+}
 function authDialog(m){mode=m;$("authTitle").textContent=m==="signup"?"Create your account":"Log in";$("authSubmit").textContent=m==="signup"?"Create account":"Log in";$("authMessage").textContent="";$("authDialog").showModal()}
-function userChanged(u){$("accountText").textContent=u?.email||"Not signed in";$("loginBtn").classList.toggle("hidden",!!u);$("signupBtn").classList.toggle("hidden",!!u);$("logoutBtn").classList.toggle("hidden",!u);$("newPlaylist").disabled=!u}
+function userChanged(u){$("accountText").textContent=u?.email||"Not signed in";$("loginBtn").classList.toggle("hidden",!!u);$("signupBtn").classList.toggle("hidden",!!u);$("logoutBtn").classList.toggle("hidden",!u);$("acoustidBtn").classList.toggle("hidden",!u);$("newPlaylist").disabled=!u}
 async function refresh(){
  if(!client)return;
  const {data:{user},error:authError}=await client.auth.getUser();
  if(authError){console.error(authError);return}
  userChanged(user);
- if(!user){tracks=[];playlists=[];playlistTrackIds.clear();activePlaylistId=null;render();renderPlaylists();return}
+ if(!user){if(acoustidTimer)clearInterval(acoustidTimer);acoustidTimer=null;tracks=[];playlists=[];playlistTrackIds.clear();activePlaylistId=null;render();renderPlaylists();return}
  const [trackResult,playlistResult]=await Promise.all([
   client.from("tracks").select("*").order("created_at",{ascending:false}),
   client.from("playlists").select("*").order("created_at",{ascending:false})
@@ -21,7 +75,7 @@ async function refresh(){
  if(trackResult.error||playlistResult.error){console.error(trackResult.error||playlistResult.error);alert((trackResult.error||playlistResult.error).message);return}
  tracks=trackResult.data||[];playlists=playlistResult.data||[];
  if(activePlaylistId&&!playlists.some(p=>p.id===activePlaylistId))activePlaylistId=null;
- await loadActivePlaylist();renderPlaylists();render();
+ await loadActivePlaylist();renderPlaylists();render();refreshAcoustidStatus(false);
 }
 async function loadActivePlaylist(){
  playlistTrackIds.clear();
@@ -103,7 +157,7 @@ async function deleteActivePlaylist(){
  if(error){alert(error.message);return}
  activePlaylistId=null;await refresh();
 }
-$("loginBtn").onclick=()=>authDialog("login");
+$("acoustidBtn").onclick=async()=>{$("acoustidDialog").showModal();$("acoustidInstructions").classList.add("hidden");$("acoustidCode").textContent="";await refreshAcoustidStatus()};\n$("connectAcoustid").onclick=startAcoustidLink;\n$("checkAcoustid").onclick=()=>refreshAcoustidStatus();\n$("disconnectAcoustid").onclick=disconnectAcoustid;\n$("loginBtn").onclick=()=>authDialog("login");
 $("signupBtn").onclick=()=>authDialog("signup");
 $("logoutBtn").onclick=async()=>{await client?.auth.signOut();await refresh()};
 $("authForm").onsubmit=async e=>{
