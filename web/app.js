@@ -80,8 +80,24 @@ async function findOnlineArtwork(track){
  const candidate=best?(best.artistName+' · '+(best.collectionName||best.trackName)+' (score '+bestScore+')'):'no sufficiently close result';
  return {url:null,diagnostic:(lastError?'Artwork search error: '+lastError+'. ':'No confident artwork match: '+candidate+'. ')+ 'Searches: '+(tried.join('; ')||'none')+'. Total catalogue results: '+totalResults+'.'};
 }
+function artworkUrlLoads(url){
+ return new Promise(resolve=>{
+  if(!url){resolve(false);return}
+  const image=new Image();
+  let settled=false;
+  const finish=value=>{if(settled)return;settled=true;clearTimeout(timer);resolve(value)};
+  const timer=setTimeout(()=>finish(false),8000);
+  image.onload=()=>finish(image.naturalWidth>0&&image.naturalHeight>0);
+  image.onerror=()=>finish(false);
+  image.src=url;
+ });
+}
 async function applyArtwork(file,track,diagnostics=null){
- if(track.cover_url)return false;
+ if(track.cover_url&&await artworkUrlLoads(track.cover_url)){
+  if(diagnostics)diagnostics.push((track.title||'Track')+': artwork already exists and loaded successfully.');
+  return true;
+ }
+ const previousCover=track.cover_url;
  const tags=await readEmbeddedTags(file);
  let cover=null,source='';
  if(tags.picture){cover=await compactArtwork(tags.picture);if(cover)source='embedded artwork'}
@@ -89,13 +105,14 @@ async function applyArtwork(file,track,diagnostics=null){
  if(!cover){online=await findOnlineArtwork(track);cover=online.url;if(cover)source='Apple catalogue'}
  if(!cover){
   const detail=online?.diagnostic||'No embedded artwork was found in the audio file.';
-  if(diagnostics)diagnostics.push((track.title||'Track')+': artwork not found. '+detail);
+  if(diagnostics)diagnostics.push((track.title||'Track')+': artwork not found. '+(previousCover?'The previously saved cover URL also failed to load. ':'')+detail);
   console.info('SPINDLE artwork lookup:',track.title,detail);
   return false;
  }
  const {error}=await client.from('tracks').update({cover_url:cover}).eq('id',track.id);
  if(error){if(diagnostics)diagnostics.push((track.title||'Track')+': artwork found but could not be saved: '+error.message);throw error}
  track.cover_url=cover;
+ if(diagnostics)diagnostics.push((track.title||'Track')+': artwork saved successfully using '+source+'.');
  render();
  if(current>=0&&tracks[current]?.id===track.id){const playerCover=document.querySelector('.now .cover');if(playerCover)playerCover.innerHTML='<img src="'+escapeHtml(cover)+'" alt="">'}
  console.info('SPINDLE artwork found for',track.title,'using',source);
@@ -197,7 +214,7 @@ async function identifyMissingTracks(){
  if(!pending.length){alert("All tracks already have identification data.");return}
  const button=$("identifyMissing");
  button.disabled=true;
- let matched=0,checked=0;
+ let metadataMatched=0,artworkMatched=0,checked=0;
  const diagnostics=[];
  try{
   for(const track of pending){
@@ -210,11 +227,12 @@ async function identifyMissingTracks(){
    const acoustidMatched=await identifyTrack(file,track,true,diagnostics);
    let artworkFound=false;
    try{artworkFound=await applyArtwork(file,track,diagnostics)}catch(artError){console.warn('SPINDLE: artwork update failed',artError)}
-   if(tagsFound||acoustidMatched||artworkFound)matched++;
+   if(tagsFound||acoustidMatched)metadataMatched++;
+   if(artworkFound)artworkMatched++;
    checked++;
   }
-  const details=diagnostics.length?"\n\nDetails:\n"+diagnostics.slice(0,8).join("\n"):"";
-  alert("Identification finished. Matched "+matched+" of "+checked+" tracks."+details);
+  const details=diagnostics.length?"\n\nDetails:\n"+diagnostics.slice(0,12).join("\n"):"";
+  alert("Identification finished. Metadata matched "+metadataMatched+" of "+checked+" tracks. Album artwork found or verified for "+artworkMatched+" of "+checked+" tracks."+details);
  }catch(error){
   console.error("SPINDLE identification scan stopped:",error);
   alert("Identification stopped: "+(error?.message||String(error)));
