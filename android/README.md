@@ -9,6 +9,7 @@ Native Android app built with Kotlin and Jetpack Compose.
 - Album artwork synced from the SPINDLE web library, including embedded and online artwork saved to each track.
 - Artist, album and track metadata synced from the shared database.
 - Music playback using signed URLs from the private Supabase music bucket.
+- Save tracks to private on-device storage for offline playback; saved tracks play locally when available.
 - Playlist browsing and filtering.
 - Manual library refresh and sign out.
 
