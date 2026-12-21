@@ -294,19 +294,28 @@ function renderRemotePlayback(){
  const state=playbackChannel?.presenceState?.()||{};
  const entries=Object.values(state).flat().filter(p=>p?.device==="android"&&p?.title);
  const latest=entries.sort((a,b)=>String(b.updated_at||"").localeCompare(String(a.updated_at||"")))[0];
- node.textContent=latest?(latest.is_playing?"Playing on your Android phone: ":"Paused on your Android phone: ")+latest.title+(latest.artist?" · "+latest.artist:""):"";
- node.classList.toggle("hidden",!latest);
+ node.textContent=latest?(latest.is_playing?"Playing on your Android phone: ":"Paused on your Android phone: ")+latest.title+(latest.artist?" · "+latest.artist:""):"Waiting for Android playback…";
+ node.classList.remove("hidden");
 }
 async function connectPlaybackPresence(user){
  if(!client||!user?.id)return;
  if(playbackChannel&&playbackUserId===user.id){renderRemotePlayback();return}
  if(playbackChannel)await client.removeChannel(playbackChannel);
  playbackUserId=user.id;
+ const node=$("remoteStatus");
+ if(node){node.textContent="Connecting to device playback…";node.classList.remove("hidden")}
  playbackChannel=client.channel("spindle:user:"+user.id,{config:{private:true,presence:{key:"web-"+crypto.randomUUID()}}});
  playbackChannel.on("presence",{event:"sync"},renderRemotePlayback)
   .on("presence",{event:"join"},renderRemotePlayback)
   .on("presence",{event:"leave"},renderRemotePlayback)
-  .subscribe(status=>{if(status==="SUBSCRIBED")renderRemotePlayback();});
+  .subscribe((status,error)=>{
+   if(status==="SUBSCRIBED"){renderRemotePlayback();console.info("SPINDLE playback presence connected")}
+   else if(status==="CHANNEL_ERROR"||status==="TIMED_OUT"||status==="CLOSED"){
+    const detail=error?.message||status;
+    if(node){node.textContent="Device playback connection failed: "+detail;node.classList.remove("hidden")}
+    console.error("SPINDLE playback presence subscription failed:",status,error);
+   }
+  });
 }
 async function disconnectPlaybackPresence(){
  if(playbackChannel&&client)await client.removeChannel(playbackChannel);
