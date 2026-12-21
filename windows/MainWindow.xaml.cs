@@ -15,7 +15,7 @@ namespace SPINDLE.Windows;
 public partial class MainWindow : Window
 {
     private const string SupabaseUrl = "https://gkklnyhaurttgihyrawd.supabase.co";
-    private const string SupabaseKey = "sb_publishable_lyY3jK5DM9ug7klVlQgffw_k_Bp";
+    private const string SupabaseKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdra2xueWhhdXJ0dGdpaHlyYXdkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc4NTEzNzIsImV4cCI6MjExMzQyNzM3Mn0.iC1UBzE0GDHpXz0HQiRLjG42UecPusZ4gm1OVyTfp2o";
     private static readonly HttpClient Http = new();
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
     private readonly ObservableCollection<TrackItem> _visibleTracks = new();
