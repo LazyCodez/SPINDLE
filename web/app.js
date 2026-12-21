@@ -6,6 +6,32 @@ const $=id=>document.getElementById(id);
 let tracks=[],playlists=[],playlistTrackIds=new Set(),activePlaylistId=null,current=-1,mode="login",acoustidTimer=null,chromaprintPromise=null;
 const audio=$("audio"),fmt=n=>Number.isFinite(n)?Math.floor(n/60)+":"+String(Math.floor(n%60)).padStart(2,"0"):"0:00";
 const escapeHtml=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function readEmbeddedTags(file){
+ return new Promise(resolve=>{
+  if(!window.jsmediatags?.read){resolve({});return}
+  window.jsmediatags.read(file,{
+   onSuccess:result=>{
+    const tags=result?.tags||{};
+    const clean=value=>typeof value==='string'?value.trim():Array.isArray(value)?value.join(', ').trim():'';
+    resolve({title:clean(tags.title),artist:clean(tags.artist),album:clean(tags.album)});
+   },
+   onError:()=>resolve({})
+  });
+ });
+}
+async function applyEmbeddedTags(file,track){
+ const tags=await readEmbeddedTags(file);
+ const updates={};
+ if(tags.title)updates.title=tags.title;
+ if(tags.artist)updates.artist=tags.artist;
+ if(tags.album)updates.album=tags.album;
+ if(!Object.keys(updates).length)return false;
+ const {error}=await client.from('tracks').update(updates).eq('id',track.id);
+ if(error)throw error;
+ Object.assign(track,updates);
+ render();
+ return true;
+}
 async function acoustidCall(action){
  const {data,error}=await client.functions.invoke("acoustid-link",{body:{action}});
  if(error)throw new Error(error.message||"The AcoustID request failed.");
@@ -97,7 +123,10 @@ async function identifyMissingTracks(){
    const {data,error}=await client.storage.from("music").download(track.storage_path);
    if(error){console.error("SPINDLE could not download track:",error);diagnostics.push((track.title||"Track")+": download failed: "+error.message);checked++;continue}
    const file=new File([data],track.title||"audio-file",{type:track.file_type||data.type||"audio/mpeg"});
-   if(await identifyTrack(file,track,true,diagnostics))matched++;
+   let tagsFound=false;
+   try{tagsFound=await applyEmbeddedTags(file,track)}catch(tagError){console.warn('SPINDLE: embedded tag update failed',tagError)}
+   const acoustidMatched=await identifyTrack(file,track,true,diagnostics);
+   if(tagsFound||acoustidMatched)matched++;
    checked++;
   }
   const details=diagnostics.length?"\\n\\nDetails:\\n"+diagnostics.slice(0,5).join("\\n"):"";
@@ -211,8 +240,16 @@ async function upload(fs){
   const path=user.id+"/"+crypto.randomUUID()+"-"+f.name.replace(/[^a-zA-Z0-9._-]/g,"_");
   const {error}=await client.storage.from("music").upload(path,f,{contentType:f.type});
   if(error){alert(error.message);continue}
-  const title=f.name.replace(/\.[^.]+$/,"");
-  const saved=await client.from("tracks").insert({user_id:user.id,title,artist:"Unknown artist",storage_path:path,file_type:f.type}).select().single();
+  const fallbackTitle=f.name.replace(/\.[^.]+$/,"");
+  const tags=await readEmbeddedTags(f);
+  const saved=await client.from('tracks').insert({
+   user_id:user.id,
+   title:tags.title||fallbackTitle,
+   artist:tags.artist||'Unknown artist',
+   album:tags.album||null,
+   storage_path:path,
+   file_type:f.type
+  }).select().single();
   if(saved.error){alert(saved.error.message);continue}
   await identifyTrack(f,saved.data);
  }
