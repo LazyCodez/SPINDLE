@@ -1,10 +1,13 @@
 package com.lazycodez.spindle
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.layout.ContentScale
@@ -25,6 +28,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -485,18 +489,49 @@ private fun TrackRow(
 
 @Composable
 private fun AlbumArtwork(url: String?, modifier: Modifier = Modifier) {
-    if (!url.isNullOrBlank()) {
-        AsyncImage(
-            model = url,
+    val artworkModifier = modifier
+        .background(Color(0xFF242D39), RoundedCornerShape(10.dp))
+        .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
+
+    // SPINDLE's web uploader can store embedded album art as a data:image/...;base64 URL.
+    // Coil's network loader is intended for remote URLs, so decode data URLs natively.
+    val embeddedBitmap = remember(url) {
+        if (url.isNullOrBlank() || !url.startsWith("data:", ignoreCase = true)) {
+            null
+        } else {
+            try {
+                val comma = url.indexOf(',')
+                if (comma < 0) null else {
+                    val metadata = url.substring(0, comma)
+                    val payload = url.substring(comma + 1)
+                    val bytes = if (metadata.contains(";base64", ignoreCase = true)) {
+                        Base64.decode(payload, Base64.DEFAULT)
+                    } else {
+                        android.net.Uri.decode(payload).toByteArray(Charsets.ISO_8859_1)
+                    }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    when {
+        embeddedBitmap != null -> Image(
+            bitmap = embeddedBitmap,
             contentDescription = "Album artwork",
-            modifier = modifier
-                .background(Color(0xFF242D39), RoundedCornerShape(10.dp))
-                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp)),
+            modifier = artworkModifier,
             contentScale = ContentScale.Crop
         )
-    } else {
-        Box(
-            modifier.background(Color(0xFF242D39), RoundedCornerShape(10.dp)),
+        !url.isNullOrBlank() && url.startsWith("http", ignoreCase = true) -> AsyncImage(
+            model = url,
+            contentDescription = "Album artwork",
+            modifier = artworkModifier,
+            contentScale = ContentScale.Crop
+        )
+        else -> Box(
+            artworkModifier,
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.Default.MusicNote, contentDescription = "No album artwork", tint = Accent)
