@@ -55,8 +55,8 @@ Deno.serve(async (req: Request) => {
     return reply({ error: "Connect and approve AcoustID in your SPINDLE account first." }, 403);
   }
 
-  const params = new URLSearchParams({ duration: String(Math.round(duration)), fingerprint });
-  params.set("meta", "recordings+releasegroups+releases");
+  const metadata = "recordings+releasegroups+compress";
+  const params = new URLSearchParams({ duration: String(Math.round(duration)), fingerprint, meta: metadata });
   const response = await fetch("https://api.acoustid.org/v2/lookup", {
     method: "POST",
     headers: {
@@ -86,19 +86,62 @@ Deno.serve(async (req: Request) => {
     resultCount: rawResults.length, bestScore, recordingCount, minimumScore: 0.75,
   }));
 
+  const minimumScore = 0.75;
   const candidates = rawResults
-    .filter((item: any) => Number(item.score) >= 0.75)
+    .filter((item: any) => Number(item.score) >= minimumScore)
     .flatMap((item: any) => (item.recordings ?? []).map((recording: any) => ({ score: Number(item.score), recording })))
     .sort((a: any, b: any) => b.score - a.score);
+
+  // Some AcoustID fingerprint results contain a track-cluster ID but no
+  // expanded MusicBrainz recordings. Retry those candidates using AcoustID's
+  // documented track-ID lookup before declaring metadata unavailable.
+  let trackIdLookupAttempts = 0;
+  if (!candidates.length) {
+    const trackIds = rawResults
+      .filter((item: any) => Number(item.score) >= minimumScore && typeof item.id === "string")
+      .slice(0, 3);
+    for (const item of trackIds) {
+      trackIdLookupAttempts++;
+      try {
+        const trackParams = new URLSearchParams({ trackid: item.id, meta: metadata });
+        const trackResponse = await fetch("https://api.acoustid.org/v2/lookup", {
+          method: "POST",
+          headers: {
+            "Acoustid-App-Key": appKey,
+            "Acoustid-User-Key": connection.user_key,
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: trackParams,
+        });
+        const trackResult = await trackResponse.json();
+        if (!trackResponse.ok || trackResult.status !== "ok") {
+          console.warn("AcoustID track-ID lookup did not return usable metadata:", trackResponse.status);
+          continue;
+        }
+        for (const resultItem of trackResult.results ?? []) {
+          for (const recording of resultItem.recordings ?? []) {
+            candidates.push({ score: Number(item.score), recording });
+          }
+        }
+      } catch (error) {
+        console.warn("AcoustID track-ID fallback failed:", error);
+      }
+    }
+    candidates.sort((a: any, b: any) => b.score - a.score);
+  }
+
   const match = candidates[0];
   if (!match) {
     return reply({
       matched: false,
+      fingerprint_matched: bestScore !== null && bestScore >= minimumScore,
       diagnostics: {
         result_count: rawResults.length,
         best_score: bestScore,
         recording_count: recordingCount,
-        minimum_score: 0.75,
+        minimum_score: minimumScore,
+        fingerprint_matched: bestScore !== null && bestScore >= minimumScore,
+        track_id_lookup_attempts: trackIdLookupAttempts,
       },
     });
   }
