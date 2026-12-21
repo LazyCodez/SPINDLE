@@ -1,13 +1,22 @@
 package com.lazycodez.spindle
 
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,18 +31,50 @@ import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
+import io.github.jan.supabase.auth.signInWith
+import io.github.jan.supabase.auth.signUpWith
+import io.github.jan.supabase.postgrest.Postgrest
+import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.storage.Storage
+import io.github.jan.supabase.storage.storage
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlin.time.Duration.Companion.minutes
 
 private val Background = Color(0xFF090B10)
 private val Panel = Color(0xFF141A23)
 private val Accent = Color(0xFFB8F36B)
+private val Muted = Color(0xFF9AA5B4)
 
 private val supabase = createSupabaseClient(
     supabaseUrl = BuildConfig.SUPABASE_URL,
     supabaseKey = BuildConfig.SUPABASE_PUBLISHABLE_KEY
 ) {
     install(Auth)
+    install(Postgrest)
+    install(Storage)
 }
+
+@Serializable
+private data class Track(
+    val id: String,
+    val title: String,
+    val artist: String? = null,
+    val album: String? = null,
+    val storage_path: String,
+    val file_type: String? = null
+)
+
+@Serializable
+private data class Playlist(
+    val id: String,
+    val name: String
+)
+
+@Serializable
+private data class PlaylistTrack(
+    val track_id: String
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -49,12 +90,49 @@ private fun SpindleApp() {
     var isSignUp by remember { mutableStateOf(false) }
     var isSignedIn by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
+    var isRefreshing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("Sign in to access your SPINDLE account.") }
+    var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    var selectedPlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var visibleTrackIds by remember { mutableStateOf<Set<String>?>(null) }
+    var currentTrack by remember { mutableStateOf<Track?>(null) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val mediaPlayer = remember { MediaPlayer() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            try { mediaPlayer.stop() } catch (_: Exception) { }
+            mediaPlayer.release()
+        }
+    }
+
+    suspend fun loadLibrary() {
+        isRefreshing = true
+        message = "Loading your music…"
+        try {
+            tracks = supabase.from("tracks").select().decodeList<Track>()
+            playlists = supabase.from("playlists").select().decodeList<Playlist>()
+            selectedPlaylist = null
+            visibleTrackIds = null
+            message = if (tracks.isEmpty()) {
+                "Your library is empty. Upload music on the SPINDLE website first."
+            } else {
+                "${tracks.size} tracks in your library"
+            }
+        } catch (e: Exception) {
+            message = e.message ?: "Couldn't load your library. Pull to refresh or try again."
+        } finally {
+            isRefreshing = false
+        }
+    }
 
     LaunchedEffect(Unit) {
         try {
             isSignedIn = supabase.auth.currentSessionOrNull() != null
+            if (isSignedIn) loadLibrary()
         } catch (_: Exception) {
             isSignedIn = false
         }
@@ -69,58 +147,13 @@ private fun SpindleApp() {
         )
     ) {
         Surface(Modifier.fillMaxSize(), color = Background) {
-            Column(
-                Modifier.fillMaxSize().padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(color = Accent, shape = RoundedCornerShape(11.dp)) {
-                        Icon(
-                            Icons.Default.MusicNote,
-                            contentDescription = null,
-                            tint = Color(0xFF10150B),
-                            modifier = Modifier.padding(9.dp).size(22.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Text("SPINDLE", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                }
-
-                Spacer(Modifier.height(24.dp))
-
-                if (isSignedIn) {
-                    Text(
-                        "Your sound,\nyour rules.",
-                        fontSize = 38.sp,
-                        lineHeight = 42.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        "You're signed in. Your cloud music library is the next part to connect.",
-                        color = Color(0xFF9AA5B4)
-                    )
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                isLoading = true
-                                try {
-                                    supabase.auth.signOut()
-                                    isSignedIn = false
-                                    password = ""
-                                    message = "You've been signed out."
-                                } catch (e: Exception) {
-                                    message = e.message ?: "Couldn't sign out. Please try again."
-                                } finally {
-                                    isLoading = false
-                                }
-                            }
-                        },
-                        enabled = !isLoading,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(if (isLoading) "Please wait…" else "Sign out")
-                    }
-                } else {
+            if (!isSignedIn) {
+                Column(
+                    Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    BrandHeader()
+                    Spacer(Modifier.height(22.dp))
                     Text(
                         if (isSignUp) "Create your\nSPINDLE account." else "Your sound,\nyour rules.",
                         fontSize = 36.sp,
@@ -130,9 +163,8 @@ private fun SpindleApp() {
                     Text(
                         if (isSignUp) "Create an account to use the same library across your devices."
                         else "Sign in with the same account you use on the SPINDLE website.",
-                        color = Color(0xFF9AA5B4)
+                        color = Muted
                     )
-
                     OutlinedTextField(
                         value = email,
                         onValueChange = { email = it },
@@ -150,7 +182,6 @@ private fun SpindleApp() {
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
                     )
-
                     Button(
                         onClick = {
                             if (email.isBlank() || password.isBlank()) {
@@ -165,20 +196,17 @@ private fun SpindleApp() {
                                                 this.email = email.trim()
                                                 this.password = password
                                             }
-                                            isSignedIn = supabase.auth.currentSessionOrNull() != null
-                                            message = if (isSignedIn) {
-                                                "Account created. You're signed in."
-                                            } else {
-                                                "Account created. Check your email for a confirmation link, then sign in."
-                                            }
                                         } else {
                                             supabase.auth.signInWith(Email) {
                                                 this.email = email.trim()
                                                 this.password = password
                                             }
-                                            isSignedIn = supabase.auth.currentSessionOrNull() != null
-                                            message = if (isSignedIn) "Signed in successfully."
-                                            else "Sign-in finished, but no active session was returned."
+                                        }
+                                        isSignedIn = supabase.auth.currentSessionOrNull() != null
+                                        if (isSignedIn) {
+                                            loadLibrary()
+                                        } else {
+                                            message = "Check your email for a confirmation link, then sign in."
                                         }
                                     } catch (e: Exception) {
                                         message = e.message ?: "Something went wrong. Please try again."
@@ -191,50 +219,260 @@ private fun SpindleApp() {
                         enabled = !isLoading,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            when {
-                                isLoading -> "Please wait…"
-                                isSignUp -> "Create account"
-                                else -> "Sign in"
-                            }
-                        )
+                        Text(if (isLoading) "Please wait…" else if (isSignUp) "Create account" else "Sign in")
                     }
-
                     TextButton(
-                        onClick = {
-                            isSignUp = !isSignUp
-                            message = if (isSignUp) "Sign in to your existing account."
-                            else "Create a new SPINDLE account."
-                        },
+                        onClick = { isSignUp = !isSignUp },
                         modifier = Modifier.align(Alignment.CenterHorizontally)
                     ) {
                         Text(if (isSignUp) "Already have an account? Sign in" else "New to SPINDLE? Create an account")
                     }
+                    Text(message, color = Muted, fontSize = 12.sp)
                 }
-
-                Text(message, color = Color(0xFF9AA5B4), fontSize = 12.sp)
-                Spacer(Modifier.weight(1f))
-
-                Surface(
-                    color = Panel,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+            } else {
+                Column(
+                    Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp)
                 ) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.MusicNote, null, tint = Accent, modifier = Modifier.size(30.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(if (isSignedIn) "Ready for your library" else "Your music, in one place", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                if (isSignedIn) "Cloud library connection is next"
-                                else "Private music collection across your devices",
-                                color = Color(0xFF9AA5B4),
-                                fontSize = 12.sp
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BrandHeader()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { scope.launch { loadLibrary() } },
+                                enabled = !isRefreshing
+                            ) {
+                                Icon(Icons.Default.Refresh, "Refresh library", tint = Accent)
+                            }
+                            TextButton(onClick = {
+                                scope.launch {
+                                    try {
+                                        mediaPlayer.reset()
+                                        supabase.auth.signOut()
+                                        tracks = emptyList()
+                                        playlists = emptyList()
+                                        isSignedIn = false
+                                        currentTrack = null
+                                        isPlaying = false
+                                    } catch (e: Exception) {
+                                        message = e.message ?: "Couldn't sign out."
+                                    }
+                                }
+                            }) { Text("Sign out") }
+                        }
+                    }
+                    Spacer(Modifier.height(20.dp))
+                    Text("Your library", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                    Text(message, color = Muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("Search tracks or artists") }
+                    )
+                    if (playlists.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text("PLAYLISTS", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = selectedPlaylist == null,
+                                onClick = { selectedPlaylist = null; visibleTrackIds = null },
+                                label = { Text("All tracks") }
                             )
+                            playlists.take(3).forEach { playlist ->
+                                FilterChip(
+                                    selected = selectedPlaylist?.id == playlist.id,
+                                    onClick = {
+                                        scope.launch {
+                                            selectedPlaylist = playlist
+                                            isRefreshing = true
+                                            try {
+                                                val links = supabase.from("playlist_tracks").select {
+                                                    filter { eq("playlist_id", playlist.id) }
+                                                }.decodeList<PlaylistTrack>()
+                                                visibleTrackIds = links.map { it.track_id }.toSet()
+                                                message = "${playlist.name} · ${links.size} tracks"
+                                            } catch (e: Exception) {
+                                                message = e.message ?: "Couldn't load this playlist."
+                                            } finally {
+                                                isRefreshing = false
+                                            }
+                                        }
+                                    },
+                                    label = { Text(playlist.name, maxLines = 1) }
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    val visibleTracks = tracks.filter { track ->
+                        (visibleTrackIds == null || track.id in visibleTrackIds!!) &&
+                            "${track.title} ${track.artist.orEmpty()} ${track.album.orEmpty()}"
+                                .contains(search, ignoreCase = true)
+                    }
+                    if (isRefreshing && tracks.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = Accent)
+                        }
+                    } else if (visibleTracks.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.MusicNote, null, tint = Accent, modifier = Modifier.size(48.dp))
+                                Spacer(Modifier.height(12.dp))
+                                Text(if (tracks.isEmpty()) "No music uploaded yet" else "No tracks found")
+                                Text(
+                                    if (tracks.isEmpty()) "Upload audio on the SPINDLE website and refresh here."
+                                    else "Try a different search or playlist.",
+                                    color = Muted,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = 12.dp)
+                        ) {
+                            items(visibleTracks, key = { it.id }) { track ->
+                                TrackRow(
+                                    track = track,
+                                    isCurrent = currentTrack?.id == track.id,
+                                    isPlaying = isPlaying && currentTrack?.id == track.id,
+                                    onClick = {
+                                        scope.launch {
+                                            try {
+                                                message = "Preparing ${track.title}…"
+                                                val signedUrl = supabase.storage.from("music")
+                                                    .createSignedUrl(track.storage_path, 60.minutes)
+                                                mediaPlayer.reset()
+                                                mediaPlayer.setAudioAttributes(
+                                                    AudioAttributes.Builder()
+                                                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                                        .build()
+                                                )
+                                                mediaPlayer.setDataSource(signedUrl)
+                                                mediaPlayer.setOnPreparedListener { player ->
+                                                    player.start()
+                                                    currentTrack = track
+                                                    isPlaying = true
+                                                    message = "Now playing"
+                                                }
+                                                mediaPlayer.setOnCompletionListener {
+                                                    isPlaying = false
+                                                }
+                                                mediaPlayer.prepareAsync()
+                                            } catch (e: Exception) {
+                                                isPlaying = false
+                                                message = e.message ?: "Couldn't play this track."
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    currentTrack?.let { track ->
+                        Surface(
+                            color = Panel,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.MusicNote, null, tint = Accent, modifier = Modifier.size(28.dp))
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text(track.artist ?: "Unknown artist", color = Muted, fontSize = 12.sp)
+                                }
+                                IconButton(onClick = {
+                                    if (mediaPlayer.isPlaying) {
+                                        mediaPlayer.pause()
+                                        isPlaying = false
+                                    } else {
+                                        mediaPlayer.start()
+                                        isPlaying = true
+                                    }
+                                }) {
+                                    Icon(
+                                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = if (isPlaying) "Pause" else "Play",
+                                        tint = Accent
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BrandHeader() {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Surface(color = Accent, shape = RoundedCornerShape(11.dp)) {
+            Icon(
+                Icons.Default.MusicNote,
+                contentDescription = null,
+                tint = Color(0xFF10150B),
+                modifier = Modifier.padding(9.dp).size(22.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text("SPINDLE", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun TrackRow(
+    track: Track,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (isCurrent) Color(0xFF202B1B) else Panel,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+    ) {
+        Row(
+            Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(44.dp).background(Color(0xFF242D39), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (isPlaying) Icons.Default.Pause else Icons.Default.MusicNote,
+                    contentDescription = null,
+                    tint = Accent
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(
+                    listOfNotNull(track.artist, track.album).joinToString(" · ").ifBlank { "Unknown artist" },
+                    color = Muted,
+                    fontSize = 12.sp,
+                    maxLines = 1
+                )
+            }
+            Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Accent)
         }
     }
 }
