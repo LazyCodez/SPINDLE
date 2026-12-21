@@ -53,8 +53,12 @@ async function identifyTrack(file,track,quiet=false,diagnostics=null){
   if(data?.error)throw new Error(data.error);
   if(!data?.matched){
    console.info("SPINDLE: AcoustID returned no match for",file.name,data);
-   if(diagnostics)diagnostics.push(file.name+": AcoustID returned no match.");
-   if(!quiet)console.info("SPINDLE could not identify:",file.name);
+   const d=data?.diagnostics;
+   const detail=d
+    ? "AcoustID returned "+d.result_count+" result(s); best score: "+(d.best_score===null?"none":Number(d.best_score).toFixed(3))+"; recordings: "+d.recording_count+"; minimum accepted score: "+d.minimum_score+"."
+    : "AcoustID did not return a usable recording match.";
+   if(diagnostics)diagnostics.push(file.name+": "+detail);
+   if(!quiet)console.info("SPINDLE could not identify:",file.name,detail);
    return false;
   }
   const updates={
