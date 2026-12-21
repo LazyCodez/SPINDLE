@@ -55,6 +55,7 @@ import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.realtime.Realtime
 import io.github.jan.supabase.realtime.RealtimeChannel
 import io.github.jan.supabase.realtime.realtime
+import io.github.jan.supabase.realtime.channel
 import kotlinx.serialization.json.JsonPrimitive
 import io.github.jan.supabase.storage.Storage
 import io.github.jan.supabase.storage.storage
@@ -123,7 +124,7 @@ private suspend fun publishPhonePlayback(track: Track?, playing: Boolean) {
                 try { supabase.realtime.removeChannel(old) } catch (_: Exception) { }
             }
             supabase.realtime.connect()
-            phonePlaybackChannel = supabase.realtime.channel("spindle:user:$userId") {
+            phonePlaybackChannel = supabase.channel("spindle:user:$userId") {
                 isPrivate = true
             }
             phonePlaybackUserId = userId
