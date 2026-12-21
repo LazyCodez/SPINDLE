@@ -405,8 +405,16 @@ private fun SpindleApp() {
                                 .contains(search, ignoreCase = true)
                     }
                     val visibleTracks = when (sortMode) {
-                        "Artist" -> filteredTracks.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.artist.orEmpty() }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.album.orEmpty() }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
-                        "Album" -> filteredTracks.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.album.orEmpty() }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.artist.orEmpty() }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+                        "Artist" -> filteredTracks.sortedWith(
+                            compareBy<Track> { it.artist.orEmpty().lowercase() }
+                                .thenBy { it.album.orEmpty().lowercase() }
+                                .thenBy { it.title.lowercase() }
+                        )
+                        "Album" -> filteredTracks.sortedWith(
+                            compareBy<Track> { it.album.orEmpty().lowercase() }
+                                .thenBy { it.artist.orEmpty().lowercase() }
+                                .thenBy { it.title.lowercase() }
+                        )
                         else -> filteredTracks
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
